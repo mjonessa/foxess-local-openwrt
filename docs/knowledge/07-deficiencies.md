@@ -73,6 +73,16 @@ Tree-level gaps that are not yet invariant-shaped. Graduation targets: C-NNN, ne
 
 ## Graduated
 
+### DEF-011 [GRADUATED]: A stray connection to the inverter port takes the poller's session
+**Category**: other
+**Statement** (observed live 2026-12-13 on the OpenStick, v0.7.3): every connection to the cloud-channel listener became the active flow as soon as its legs were up, whatever it sent. Four connections that were not the inverter (three from the gateway host itself, one from a LAN host) opened at 00:24–00:29Z, sent a few bytes that never formed a frame, and closed. The first took the session from the inverter; each close left no active flow. The inverter's own session stayed open (keepalives and snapshots kept arriving), so it never reconnected: no polls, `/state` `online: false`, readyz `inverter_connected` failing and an "Inverter offline" notice, for almost four hours until the service was restarted. The inverter still answered ping.
+**Why it matters**: P-004 — the owner saw "offline" for an inverter that was connected and talking; any LAN host could silence the live values (and queue every write) by opening a TCP connection.
+**Graduation path**: a flow becomes active only once it is ready and has sent a well-formed frame; when the active flow closes, the newest such flow still open takes over. Bug, not an invariant: the fix closes the entry.
+**Status**: graduated (2026-12-13)
+**Blocked on**: none
+**Discovered**: 2026-12-13, live (owner: "reports .90 as being offline but I can ping it")
+**Graduated**: 2026-12-13 — `chooseActive` (`internal/framesvc/service.go`); `TestActiveFlowNeedsInverter` pins it (a frameless connection never takes the session; closing the active flow falls back to the open inverter session).
+
 ### DEF-010 [GRADUATED]: The gate's presence checks read a live rule as missing (pipefail + `grep -q`)
 **Category**: other
 **Statement** (found by `tools/flakehunt`, 2026-12-06, after a release preflight failed once under load): `apply-gate.sh` and `check-gate.sh` tested for the fwmark rule and the local route with `ip … | grep -q` under `set -o pipefail`. grep exits at the first match; when ip still has output to write it dies of SIGPIPE, the pipeline fails, and a present rule reads as missing. `up` then re-added it and failed ("RTNETLINK answers: File exists", leaving `foxess-gate.service` failed), and the check reported a false rule-loss (and re-applied the gate). Timing-dependent: rare on a quiet machine, certain with a long rule table. Very likely also the cause of the 2026-11-19 OpenStick "File exists" failure, which the `up` lock (e89654a) was meant to fix.

@@ -20,6 +20,13 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+### Fixed
+
+- A connection to the inverter port that was not the inverter (a port
+  probe, say) no longer takes over the inverter's session. Before, the
+  app showed the inverter offline, with no live values, until the
+  inverter reconnected, which could take hours (DEF-011).
+
 ## [v0.7.3] - 2026-12-09
 
 ### Changed

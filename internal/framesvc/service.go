@@ -175,6 +175,11 @@ type Service struct {
 	flows  map[string]*flow
 	active string // connID currently registered with the gateway
 
+	// actMu serialises the choice of the active flow with its
+	// registration (gw.SetFlow runs outside mu: a flushed command
+	// injects through the service)
+	actMu sync.Mutex
+
 	// tasks counts the service's own goroutines (the bootstrap emitters,
 	// the flow activation); quiesced stops new ones. Each flow carries
 	// its own quit signal (made with the flow: under synctest a channel
@@ -275,6 +280,12 @@ type flow struct {
 	// firstKeepalive marks the session established (the poller's
 	// pollSettle base).
 	firstKeepalive time.Time
+	// firstFrame is the first well-formed frame from the client: it
+	// marks the peer as an inverter. Only such a flow, once ready, is
+	// made active (DEF-011).
+	firstFrame time.Time
+	// ready: the relay's legs are established (hooks.HookConn.Ready)
+	ready bool
 	// quit ends this flow's emitters (Quiesce); closed once
 	quit     chan struct{}
 	quitOnce sync.Once
@@ -364,10 +375,92 @@ func (s *Service) activateFlow(connID string, hc *hooks.HookConn, quit <-chan st
 	case <-quit:
 		return
 	}
+	s.flowReady(connID)
+}
+
+// flowReady marks the flow's legs established and makes it active when
+// it has already shown itself to be an inverter.
+func (s *Service) flowReady(connID string) {
+	if fl := s.flow(connID); fl != nil {
+		fl.mu.Lock()
+		fl.ready = true
+		fl.mu.Unlock()
+	}
+	s.chooseActive(connID)
+}
+
+// flowFrame records the flow's first well-formed frame (the peer speaks
+// the inverter's protocol) and makes it active once ready: a
+// reconnecting inverter takes over from its older session.
+func (s *Service) flowFrame(connID string, now time.Time) {
+	fl := s.flow(connID)
+	if fl == nil {
+		return
+	}
+	fl.mu.Lock()
+	first := fl.firstFrame.IsZero()
+	if first {
+		fl.firstFrame = now
+	}
+	fl.mu.Unlock()
+	if first {
+		s.chooseActive(connID)
+	}
+}
+
+// dropFlow forgets a closed flow. When it was the active one, the
+// newest inverter session still open becomes active (DEF-011: a stray
+// connection must not leave the poller without its session).
+func (s *Service) dropFlow(connID string) {
 	s.mu.Lock()
-	s.active = connID
+	delete(s.flows, connID)
+	wasActive := s.active == connID
 	s.mu.Unlock()
-	s.gw.SetFlow(connID)
+	if wasActive {
+		s.chooseActive("")
+	}
+}
+
+// eligible: the flow's legs are up and it has sent a well-formed frame
+// (then also the time of that first frame).
+func (fl *flow) eligible() (time.Time, bool) {
+	fl.mu.Lock()
+	defer fl.mu.Unlock()
+	return fl.firstFrame, fl.ready && !fl.firstFrame.IsZero()
+}
+
+// chooseActive makes connID active when it is an eligible flow; with
+// connID "" (or when the active flow is gone) it falls back to the
+// eligible flow with the newest first frame, or none.
+func (s *Service) chooseActive(connID string) {
+	s.actMu.Lock()
+	defer s.actMu.Unlock()
+	s.mu.Lock()
+	flows := make(map[string]*flow, len(s.flows))
+	maps.Copy(flows, s.flows)
+	cur := s.active
+	s.mu.Unlock()
+	next := cur
+	if fl := flows[connID]; fl != nil {
+		if _, ok := fl.eligible(); ok {
+			next = connID
+		}
+	}
+	if flows[next] == nil {
+		next = ""
+		var newest time.Time
+		for id, fl := range flows {
+			if ka, ok := fl.eligible(); ok && (next == "" || ka.After(newest)) {
+				next, newest = id, ka
+			}
+		}
+	}
+	s.mu.Lock()
+	s.active = next
+	s.mu.Unlock()
+	if next != cur {
+		s.gw.SetFlow(next)
+	}
 }
 
 // OnData implements hooks.Hook. c2s: reassemble, decode, audit, ack the
@@ -417,13 +510,7 @@ func (s *Service) OnClose(c *hooks.Conn, reason string) {
 	s.st.RecordAudit(s.clock(), "flow-close", c.ID+": "+reason)
 	s.observe(Event{Kind: EventSessionDown, ConnID: c.ID, Reason: reason})
 	fl := s.flow(c.ID)
-	s.mu.Lock()
-	delete(s.flows, c.ID)
-	wasActive := s.active == c.ID
-	if wasActive {
-		s.active = ""
-	}
-	s.mu.Unlock()
+	s.dropFlow(c.ID)
 	if fl != nil {
 		fl.mu.Lock()
 		resC2S, offC2S := fl.c2s.Residue()
@@ -435,9 +522,6 @@ func (s *Service) OnClose(c *hooks.Conn, reason string) {
 		if leg != nil {
 			_ = leg.Drain().Close()
 		}
-	}
-	if wasActive {
-		s.gw.SetFlow("")
 	}
 }
 
@@ -502,8 +586,12 @@ func (s *Service) feedC2S(fl *flow, data []byte, now time.Time) ([]frame.Frame, 
 const keptLocalReason = "answer to this app's request: kept from the cloud"
 
 // recordC2S audits each c2s frame (with a telemetry event for 150 B
-// frames) and marks the session established on its first keepalive.
+// frames), marks the peer an inverter on its first frame and the
+// session established on its first keepalive.
 func (s *Service) recordC2S(connID string, fl *flow, frames []frame.Frame, askers []asker, now time.Time) {
+	if len(frames) > 0 {
+		s.flowFrame(connID, now)
+	}
 	for i := range frames {
 		kind, _ := frame.Decode(frames[i])
 		reason := ""
