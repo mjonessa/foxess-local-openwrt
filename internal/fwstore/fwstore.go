@@ -279,18 +279,13 @@ func (s *Store) start(ctx context.Context, t frame.FwTask) {
 // download fetches, checks and saves one file, retrying within the
 // task's lifetime.
 func (s *Store) download(ctx context.Context, t frame.FwTask, info Info) {
-	defer func() {
-		s.mu.Lock()
-		delete(s.inFlight, info.ID)
-		s.mu.Unlock()
-	}()
 	for attempt := 0; ; attempt++ {
 		err := s.attempt(ctx, t, &info)
 		info.Attempts = attempt + 1
 		if err == nil {
 			now := s.clock().UTC()
 			info.Status, info.Saved, info.Error = StatusSaved, &now, ""
-			s.save(info)
+			s.settle(info)
 			slog.Info("fwstore: firmware saved", "component", info.Component, "file", info.Filename, "size", info.Size)
 			s.finish(info)
 			return
@@ -298,7 +293,7 @@ func (s *Store) download(ctx context.Context, t frame.FwTask, info Info) {
 		info.Error = strings.TrimPrefix(err.Error(), "fwstore: ")
 		if attempt >= len(retryDelays) || errors.Is(err, errOverCap) || ctx.Err() != nil {
 			info.Status = StatusFailed
-			s.save(info)
+			s.settle(info)
 			slog.Warn("fwstore: firmware not downloaded", "component", info.Component, "file", info.Filename, "err", err)
 			s.finish(info)
 			return
@@ -358,6 +353,18 @@ func (s *Store) save(info Info) {
 	if err := s.writeInfo(info); err != nil {
 		slog.Error("fwstore: summary not saved", "id", info.ID, "err", err)
 	}
+}
+
+// settle records a download end state and clears its in-flight marker
+// as one transition: a consumer of Done — the event the app publishes,
+// an installer delete — must never meet the file still downloading.
+func (s *Store) settle(info Info) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.writeInfo(info); err != nil {
+		slog.Error("fwstore: summary not saved", "id", info.ID, "err", err)
+	}
+	delete(s.inFlight, info.ID)
 }
 
 func (s *Store) finish(info Info) {

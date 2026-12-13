@@ -20,6 +20,14 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+### Fixed
+
+- An installer deleting a firmware file the moment it was saved could
+  get a spurious "still downloading" conflict: the store counted the
+  download as running until just after it announced the save. The end
+  of a download and its saved state are now recorded together, so a
+  file is deletable the moment it is saved.
+
 ## [v0.7.4] - 2026-12-13
 
 ### Fixed

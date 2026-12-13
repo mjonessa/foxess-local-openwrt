@@ -260,6 +260,32 @@ func TestBusyAndInterrupted(t *testing.T) {
 	})
 }
 
+// TestDeleteFromDone: the done callback is the moment the file is
+// saved. An installer acting on it — the event the app publishes, an
+// API delete — must find the store ready, not busy: the terminal
+// state and the end of the download are one transition.
+func TestDeleteFromDone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		img, task := image(t, 64)
+		f := &fakeFetch{answers: []func() ([]byte, error){serve(img)}}
+		root := t.TempDir()
+		del := make(chan error, 1)
+		var s *Store
+		s = New(root, time.Now,
+			WithFetch(f.fetch),
+			WithDone(func(i Info) { del <- s.Delete(i.ID) }))
+		go s.Run(t.Context())
+		s.Enqueue(task)
+		synctest.Wait()
+		if err := <-del; err != nil {
+			t.Errorf("delete from done: %v", err)
+		}
+		if ents, _ := os.ReadDir(root); len(ents) != 0 {
+			t.Errorf("left %v", ents)
+		}
+	})
+}
+
 // TestDeleteUnknown: only a well-formed, existing id is deleted.
 func TestDeleteUnknown(t *testing.T) {
 	_, task := image(t, 64)
