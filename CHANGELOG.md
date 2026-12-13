@@ -20,6 +20,8 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+## [v0.7.4] - 2026-12-13
+
 ### Fixed
 
 - A connection to the inverter port that was not the inverter (a port
