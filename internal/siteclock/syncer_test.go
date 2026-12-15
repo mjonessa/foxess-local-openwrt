@@ -40,6 +40,7 @@ func (f *fakeSite) syncer(clock func() time.Time) *Syncer {
 			f.writes = append(f.writes, w)
 			return f.failSet
 		},
+		Sleep:  func(context.Context, time.Duration) bool { return true }, // the clock does not move
 		Audit:  func(e Event) { f.audits = append(f.audits, string(e.Kind)+": "+e.Summary) },
 		Logger: slog.New(slog.NewTextHandler(&f.log, nil)),
 		Clock:  clock,
@@ -53,8 +54,9 @@ func (f *fakeSite) show(now time.Time, off time.Duration) {
 
 // TestSyncerCorrects (owner, 2026-11-19, option b): drift and a missed
 // daylight-saving change are corrected — the site's wall time from the
-// host clock — once per reading, at most hourly, and only from a
-// synchronised host clock with a session to write on.
+// host clock, the next whole second (TestSyncerAimsWrite) — once per
+// reading, at most hourly, and only from a synchronised host clock with
+// a session to write on.
 func TestSyncerCorrects(t *testing.T) {
 	now := time.Date(2026, 11, 19, 5, 17, 26, 0, time.UTC)
 	f := &fakeSite{synced: true, online: true}
@@ -63,7 +65,7 @@ func TestSyncerCorrects(t *testing.T) {
 
 	f.show(now, 3*time.Minute) // drift
 	s.Tick(context.Background())
-	if len(f.writes) != 1 || f.writes[0] != Wall(f.zone, now) {
+	if len(f.writes) != 1 || f.writes[0] != Wall(f.zone, now.Add(time.Second)) {
 		t.Fatalf("drift: writes %v", f.writes)
 	}
 	if len(f.audits) != 1 || !strings.Contains(f.audits[0], "3 min ahead") {

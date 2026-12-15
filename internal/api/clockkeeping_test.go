@@ -23,6 +23,10 @@ func TestClockKeepingCheck(t *testing.T) {
 		{"host held", siteclock.Status{Held: "52 s ahead: not corrected (no NTP)", HostUnsynced: true}, checkWarn, "52 s ahead", true},
 		{"other held", siteclock.Status{Held: "11 h ahead: not corrected automatically"}, checkWarn, "11 h ahead", true},
 		{"corrected", siteclock.Status{Last: &siteclock.Event{At: at, Kind: siteclock.EventCorrected, Summary: "set to 13:51:00"}}, checkOK, "2026-12-04 02:51Z: set to 13:51:00", false},
+		{"landed", siteclock.Status{
+			Last:    &siteclock.Event{At: at, Kind: siteclock.EventCorrected, Summary: "set to 13:51:00"},
+			Landing: &siteclock.Landing{At: at, Aimed: -2500 * time.Millisecond, Landed: -2530 * time.Millisecond},
+		}, checkOK, "set to 13:51:00; it landed 30 ms behind its aim", false},
 		{"failed", siteclock.Status{Last: &siteclock.Event{At: at, Kind: siteclock.EventFailed, Summary: "failed: budget"}}, checkWarn, "failed: budget", true},
 	} {
 		got := clockKeepingCheck(c.st)

@@ -3518,7 +3518,7 @@ function clockTolerancePanel(ctx) {
   const cur = ctx.val("site.clock_tolerance_s") ?? 5;
   return `<article class="panel field-panel">
     ${stepHead(null, tr("Clock keeping"))}
-    <p class="muted small">${esc(tr("foxesslocal sets the inverter's clock to the site's time when it is off by at least this much (at most once an hour, and only while this machine's clock is synchronised). The inverter runs its schedule on its clock. The FoxESS cloud set it to the second every few hours."))}</p>
+    <p class="muted small">${esc(tr("foxesslocal corrects the inverter's clock when it is off by at least this much (at most once an hour, and only while this machine's clock is synchronised). While the clock keeps drifting the same way, each correction sets it further the other way, up to almost this much, so corrections are needed less often. The inverter runs its schedule on its clock. The FoxESS cloud set it to the second every few hours."))}</p>
     <label>${esc(tr("Tolerance (seconds)"))}<input type="number" id="setup-clock-tol" min="2" max="60" step="1" value="${esc(String(cur))}"></label>
     <p class="muted small">${esc(tr("Currently {n} s ({source}).", { n: cur, source: SOURCE_TEXT[ctx.src("site.clock_tolerance_s")] ?? "" }))}</p>
     <div class="btn-row">

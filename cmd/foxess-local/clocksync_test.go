@@ -11,6 +11,7 @@ import (
 	"foxesslocal/internal/frame"
 	"foxesslocal/internal/gateway"
 	"foxesslocal/internal/settings"
+	"foxesslocal/internal/siteclock"
 	"foxesslocal/internal/store"
 )
 
@@ -84,5 +85,33 @@ func TestClockSyncWiring(t *testing.T) {
 	want := []byte{0x01, 0x10, 0x9c, 0x40, 0x00, 0x06, 0x0c, 0x07, 0xea, 0x00, 0x0b, 0x00, 0x13, 0x00, 0x10, 0x00, 0x11, 0x00, 0x1a}
 	if len(inv.got) != 1 || string(inv.got[0][:len(want)]) != string(want) {
 		t.Fatalf("written %x", inv.got)
+	}
+}
+
+// TestClockLeadKept (owner, 2026-12-16): the clock syncer keeps its run
+// of corrections the same way in the store, so a restart (an upgrade)
+// does not start the lead again; it judges on the clock estimate.
+func TestClockLeadKept(t *testing.T) {
+	now := time.Date(2026, 12, 16, 5, 0, 0, 0, time.UTC)
+	clk := func() time.Time { return now }
+	st, err := store.Open(filepath.Join(t.TempDir(), "s.db"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	h := &handle{st: st, clk: clk, clockTrack: &siteclock.Tracker{}}
+	s := h.clockSyncer()
+	if s.Estimate == nil || s.LoadLead == nil || s.SaveLead == nil {
+		t.Fatal("the syncer has no estimate or no kept lead")
+	}
+	if _, ok := s.LoadLead(); ok {
+		t.Fatal("a lead before any was kept")
+	}
+	want := siteclock.Lead{Dir: 1, Streak: 3}
+	if err := s.SaveLead(want); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := h.clockSyncer().LoadLead(); !ok || got != want {
+		t.Fatalf("kept %+v %v, want %+v", got, ok, want)
 	}
 }

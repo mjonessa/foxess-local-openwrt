@@ -41,12 +41,25 @@ type Syncer struct {
 	// site.clock_tolerance_s); nil or ≤ 0: DefaultTolerance. A difference
 	// from it up to DriftMax is drift.
 	Tolerance func() time.Duration
+	// Estimate is the sub-second estimate from the readings since the
+	// last write (Tracker.Estimate; nil: judged on the whole-second
+	// reading alone). With it a correction needs the clock certainly
+	// past the tolerance, and the write is aimed with its round trip.
+	Estimate func() (ClockEstimate, bool)
+	// LoadLead / SaveLead keep the run of corrections the same way
+	// across restarts (nil: in memory only).
+	LoadLead func() (Lead, bool)
+	SaveLead func(Lead) error
+	// Sleep waits before an aimed write (nil: a timer).
+	Sleep func(ctx context.Context, d time.Duration) bool
 
-	lastWrite time.Time // when the last write was attempted
+	lastWrite  time.Time // when the last write was attempted
+	leadLoaded bool
 
 	mu        sync.Mutex
 	status    Status
-	heldCause string // what the held state is about (its text moves with the offset)
+	heldCause string   // what the held state is about (its text moves with the offset)
+	aimed     *Landing // the last write's aim, until its landing is measured
 }
 
 // EventKind is what the syncer did.
@@ -78,6 +91,10 @@ type Status struct {
 	Last *Event
 	// Since is when the syncer first judged the clock.
 	Since time.Time
+	// Lead is the run of drift corrections the same way (LeadFor).
+	Lead Lead
+	// Landing is where the last measured write landed (nil: none yet).
+	Landing *Landing
 }
 
 // Status is a copy of the syncer's state. Safe for concurrent use.
@@ -88,6 +105,10 @@ func (s *Syncer) Status() Status {
 	if st.Last != nil {
 		last := *st.Last
 		st.Last = &last
+	}
+	if st.Landing != nil {
+		l := *st.Landing
+		st.Landing = &l
 	}
 	return st
 }
@@ -112,6 +133,11 @@ func (s *Syncer) Tick(ctx context.Context) {
 	rtc, at, ok := s.Reading()
 	now := s.Clock()
 	s.started(now)
+	s.loadLead()
+	est, precise := s.estimate(now)
+	if precise {
+		s.measureLanding(est)
+	}
 	if zone == nil || !ok || !at.After(s.lastWrite) {
 		return // nothing to judge (or only a reading from before the last write)
 	}
@@ -122,9 +148,13 @@ func (s *Syncer) Tick(ctx context.Context) {
 	off := describe(v.Off, zone)
 	switch v.Kind {
 	case InStep:
-		if v.Off.Abs() < s.tolerance() {
+		if !s.pastTolerance(v.Off, est, precise) {
 			s.release()
 			return
+		}
+		if precise {
+			v.Off = est.Offset
+			off = describe(v.Off, zone)
 		}
 		v.Kind = Drift // under a minute, but past the tolerance
 	case Unexplained, Invalid:
@@ -141,7 +171,24 @@ func (s *Syncer) Tick(ctx context.Context) {
 		return
 	}
 	s.lastWrite = now
-	s.write(ctx, now, zone, v.Kind, off)
+	var oneWay time.Duration
+	if precise {
+		oneWay = half(est.RoundTrip)
+	}
+	s.write(ctx, zone, v, off, oneWay)
+}
+
+// pastTolerance: a difference under a minute is corrected once the
+// clock is certainly past the tolerance (a lead near the tolerance
+// reads as past it half the time on whole seconds): by the estimate's
+// bounds when there is one, else on the whole-second reading, which is
+// within a second of the truth.
+func (s *Syncer) pastTolerance(off time.Duration, e ClockEstimate, precise bool) bool {
+	tol := s.tolerance()
+	if precise {
+		return e.Lo >= tol || e.Hi <= -tol
+	}
+	return off.Abs() >= tol+time.Second
 }
 
 // started marks when the syncer first judged the clock.
@@ -153,26 +200,100 @@ func (s *Syncer) started(now time.Time) {
 	}
 }
 
-// write sets the clock to the site's wall time now, then logs, audits
-// and keeps the outcome.
-func (s *Syncer) write(ctx context.Context, now time.Time, zone *time.Location, kind Kind, off string) {
-	wall := Wall(zone, now)
+// write sets the clock to the site's wall time, led against the drift
+// (LeadFor), aimed to land on a whole second; then logs, audits and
+// keeps the outcome. A drift correction extends the run of corrections
+// the same way, or starts a new one; a missed daylight-saving change
+// keeps it.
+func (s *Syncer) write(ctx context.Context, zone *time.Location, v Verdict, off string, oneWay time.Duration) {
+	s.mu.Lock()
+	lead := s.status.Lead
+	s.mu.Unlock()
 	why := "drift"
-	if kind == ZoneShift {
+	if v.Kind == ZoneShift {
 		why = "a missed daylight-saving change"
+	} else {
+		lead = lead.next(v.Off)
 	}
-	e := Event{At: now, Kind: EventCorrected, Summary: fmt.Sprintf("the inverter's clock was %s (%s); set to %s", off, why, wallText(wall))}
+	target := -time.Duration(lead.Dir) * LeadFor(lead.Streak, s.tolerance())
+	send, land, wall := aim(zone, s.Clock(), target, oneWay)
+	if !s.sleep(ctx, send.Sub(s.Clock())) {
+		return
+	}
+	set := wallText(wall)
+	if target != 0 {
+		set += fmt.Sprintf(", %s s %s, leading the drift (%s)", seconds(target.Abs()), aheadBehind(target), ordinal(lead))
+	}
+	now := s.Clock()
+	e := Event{At: now, Kind: EventCorrected, Summary: fmt.Sprintf("the inverter's clock was %s (%s); set to %s", off, why, set)}
 	if err := s.Set(ctx, wall); err != nil {
 		e.Kind, e.Err = EventFailed, err.Error()
-		e.Summary = fmt.Sprintf("the inverter's clock is %s (%s); setting it to %s failed: %v", off, why, wallText(wall), err)
+		e.Summary = fmt.Sprintf("the inverter's clock is %s (%s); setting it to %s failed: %v", off, why, set, err)
 		s.logger().Warn("clock: correction failed", "summary", e.Summary)
 	} else {
 		s.logger().Info("clock: corrected", "summary", e.Summary)
+		s.keepLead(lead)
+		s.mu.Lock()
+		s.aimed = &Landing{At: land, Aimed: target}
+		s.mu.Unlock()
 	}
 	s.mu.Lock()
 	s.status.Last = &e
 	s.mu.Unlock()
 	s.Audit(e)
+}
+
+// keepLead records the run after a write that landed.
+func (s *Syncer) keepLead(l Lead) {
+	s.mu.Lock()
+	changed := s.status.Lead != l
+	s.status.Lead = l
+	s.mu.Unlock()
+	if !changed || s.SaveLead == nil {
+		return
+	}
+	if err := s.SaveLead(l); err != nil {
+		s.logger().Warn("clock: the run of corrections was not kept", "err", err)
+	}
+}
+
+// seconds renders a lead to a tenth of a second: "2.5", "29".
+func seconds(d time.Duration) string {
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", d.Seconds()), ".0")
+}
+
+// The directions an offset is said in.
+const (
+	wayAhead  = "ahead"
+	wayBehind = "behind"
+)
+
+// aheadBehind names an offset's direction.
+func aheadBehind(d time.Duration) string {
+	if d < 0 {
+		return wayBehind
+	}
+	return wayAhead
+}
+
+// ordinal says the run: "3rd correction ahead in a row".
+func ordinal(l Lead) string {
+	way := wayAhead
+	if l.Dir < 0 {
+		way = wayBehind
+	}
+	suffix := "th"
+	if n := l.Streak % 100; n < 11 || n > 13 {
+		switch l.Streak % 10 {
+		case 1:
+			suffix = "st"
+		case 2:
+			suffix = "nd"
+		case 3:
+			suffix = "rd"
+		}
+	}
+	return fmt.Sprintf("%d%s correction %s in a row", l.Streak, suffix, way)
 }
 
 func (s *Syncer) logger() *slog.Logger {

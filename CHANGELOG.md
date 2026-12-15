@@ -20,6 +20,19 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+### Added
+
+- Clock keeping leads the drift. While the inverter's clock keeps
+  drifting the same way, each correction sets it further the other way
+  (half the tolerance, then three quarters, and so on, up to the
+  tolerance less a second), so it crosses the whole band before the
+  next correction: up to half as many clock writes, and never further
+  off than the tolerance. A correction the other way starts again.
+- Clock corrections are timed to land on a whole second, and decided on
+  the sub-second clock estimate, so a tolerance of a few seconds holds.
+  The Clock keeping check says how far the last write landed from its
+  aim.
+
 ### Fixed
 
 - An installer deleting a firmware file the moment it was saved could

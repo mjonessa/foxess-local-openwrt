@@ -744,6 +744,14 @@ surface.
       (`docs/recon/tools/probe-registers.sh`) and check against the live
       oracles: snap61 SoC + stored energy, pack voltage, PV ≈ 0 at night.
 
+- [ ] RTC write (§5, 40000 ×6): whether the inverter starts the written
+  second when the write arrives (its sub-second count restarts), as a
+  DS3231-style RTC does — the working hypothesis behind foxess-local's
+  aimed clock writes (D-036). Each automatic write is measured against
+  its aim once the readings after it narrow (`clock: write landed` in the
+  journal; the `clock_keeping` check): landings within tens of
+  milliseconds confirm it, a spread over a whole second refutes it.
+
 - [ ] Firmware (§6): the envelope device/fn of the task, transfer and
   acknowledgement frames (only payloads were recorded); the 57 B
   serial-led frame before a task; acknowledgement status values other

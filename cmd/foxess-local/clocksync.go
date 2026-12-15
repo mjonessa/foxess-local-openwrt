@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"foxesslocal/internal/api"
@@ -48,7 +50,46 @@ func (h *handle) clockSyncer() *siteclock.Syncer {
 		Audit:     func(e siteclock.Event) { h.st.RecordAudit(e.At, api.AuditKindClock, api.ClockAuditDetail(e)) },
 		Clock:     h.clk,
 		Tolerance: h.clockTolerance,
+		Estimate:  h.clockEstimate,
+		LoadLead:  h.loadClockLead,
+		SaveLead:  h.saveClockLead,
 	}
+}
+
+// clockLeadKey is the store key holding the clock syncer's run of
+// corrections the same way (siteclock.Lead, JSON).
+const clockLeadKey = "siteclock.lead"
+
+// clockEstimate is the sub-second estimate from the readings since the
+// last clock write.
+func (h *handle) clockEstimate() (siteclock.ClockEstimate, bool) {
+	if h.clockTrack == nil {
+		return siteclock.ClockEstimate{}, false
+	}
+	return h.clockTrack.Estimate(h.siteZone())
+}
+
+// loadClockLead is the kept run (false: none, or unreadable).
+func (h *handle) loadClockLead() (siteclock.Lead, bool) {
+	var l siteclock.Lead
+	v, ok, err := h.st.Setting(clockLeadKey)
+	if err != nil || !ok {
+		return l, false
+	}
+	if err := json.Unmarshal([]byte(v), &l); err != nil {
+		slog.Warn("clock: ignoring the kept run of corrections", "err", err)
+		return siteclock.Lead{}, false
+	}
+	return l, true
+}
+
+// saveClockLead keeps the run.
+func (h *handle) saveClockLead(l siteclock.Lead) error {
+	b, err := json.Marshal(l)
+	if err != nil {
+		return err
+	}
+	return h.st.SetSetting(clockLeadKey, string(b))
 }
 
 // clockTolerance is the installer's clock tolerance (settings; the
