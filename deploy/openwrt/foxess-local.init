@@ -41,6 +41,12 @@ start_service() {
 	procd_set_param term_timeout 15
 	procd_set_param file /etc/foxess-local/config.toml
 
+	# procd grants capabilities only to a service it starts through ujail
+	# (as OpenWrt's own ntpd and wpad do): without a jail the app never
+	# gets CAP_NET_ADMIN and crash-loops on IP_TRANSPARENT. This jail
+	# adds no mount namespace; JAIL=1 below adds the filesystem one.
+	[ "$JAIL" = 1 ] || procd_add_jail foxess-local
+
 	if [ "$JAIL" = 1 ]; then
 		# a private mount namespace: read-only root, writable state
 		# directory only (closest to ProtectSystem=strict)
