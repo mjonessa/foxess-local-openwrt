@@ -76,6 +76,13 @@ func TestOpenWrtPaths(t *testing.T) {
 	if !strings.Contains(app, `[ "$JAIL" = 1 ] || procd_add_jail foxess-local`) {
 		t.Error("the init script must always start the app through ujail (procd grants capabilities only there)")
 	}
+	// a router is also the inverter's DHCP server: the gate must let the
+	// dongle's DHCP through, or its lease expires and it drops off the
+	// network (found on the first router install, 2026-12-16)
+	if nft := read("gate.nft"); !strings.Contains(nft, "ether saddr @INVERTER_MAC@ udp sport 68 udp dport 67") ||
+		!strings.Contains(nft, "ip saddr @INVERTER_IP@ udp sport 68 udp dport 67") {
+		t.Error("gate.nft must accept the inverter's DHCP to this machine (by MAC for discovers, by IP for renewals)")
+	}
 	if !strings.Contains(app, "respawn 3600 5 0") {
 		t.Error("procd must never stop respawning: the upgrade guard counts failed starts")
 	}

@@ -30,6 +30,12 @@ version; anything else bumps the patch version.
   detects OpenWrt and its fix hints and `foxess-local doctor` name procd,
   `logread` and the init scripts instead of systemd.
 
+### Fixed
+
+- The egress gate now lets the inverter's DHCP reach this machine. On a
+  router that is also the DHCP server, the gate dropped the dongle's
+  renewals, its lease expired and it fell off the network.
+
 ### Changed
 
 - The gate scripts no longer need GNU grep (`grep -P`), so they run with
