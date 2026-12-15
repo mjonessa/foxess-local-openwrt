@@ -4213,6 +4213,8 @@ document.addEventListener("click", async (e) => {
     case "setup-m2":
     case "setup-soc-estimate":
     case "setup-soc-estimate-reset":
+    case "setup-clock-tol":
+    case "setup-clock-tol-reset":
     case "setup-set-clock":
     case "setup-capacity":
     case "setup-access":

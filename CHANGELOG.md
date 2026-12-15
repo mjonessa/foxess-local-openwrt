@@ -27,6 +27,9 @@ version; anything else bumps the patch version.
   download as running until just after it announced the save. The end
   of a download and its saved state are now recorded together, so a
   file is deletable the moment it is saved.
+- The Clock keeping panel's Save and "Back to the default" buttons in
+  Setup did nothing: their clicks never reached the handler. The
+  tolerance can now be changed.
 
 ## [v0.7.4] - 2026-12-13
 
