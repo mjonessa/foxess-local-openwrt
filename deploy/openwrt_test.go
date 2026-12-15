@@ -70,6 +70,12 @@ func TestOpenWrtPaths(t *testing.T) {
 	if !strings.Contains(inst, "STATUS_DIR=/var/run/foxess-gate") {
 		t.Error("the cron check does not write where the app reads on OpenWrt (/var/run/foxess-gate)")
 	}
+	// procd applies the capabilities file only through ujail: the app
+	// must always run jailed or it lacks CAP_NET_ADMIN (found on the
+	// first router install, 2026-12-15)
+	if !strings.Contains(app, `[ "$JAIL" = 1 ] || procd_add_jail foxess-local`) {
+		t.Error("the init script must always start the app through ujail (procd grants capabilities only there)")
+	}
 	if !strings.Contains(app, "respawn 3600 5 0") {
 		t.Error("procd must never stop respawning: the upgrade guard counts failed starts")
 	}
