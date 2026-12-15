@@ -38,6 +38,8 @@ register maps; their settings stay locked until verified.
 - **Install:** [INSTALL.md](INSTALL.md) — an installer for a Raspberry Pi or
   any small Linux box with systemd; signed releases; updates from the web
   UI without root.
+- **OpenWrt routers:** [INSTALL-OPENWRT.md](INSTALL-OPENWRT.md): procd,
+  firewall4 and apk/opkg instead of systemd (this fork).
 - **Home Assistant:** through the REST API and its event stream (the
   foxess-control integration's local backend); the API is described in
   [`api/openapi.yaml`](api/openapi.yaml).

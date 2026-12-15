@@ -10,11 +10,12 @@ import (
 	"time"
 
 	"foxesslocal/internal/api"
+	"foxesslocal/internal/platform"
 )
 
 // gateStatusPath is where check-gate.sh (root, every 5 minutes) leaves
-// its result; world-readable, so the app (and doctor) can read it.
-const gateStatusPath = "/run/foxess-gate/status"
+// its result (/run on systemd, /var/run on OpenWrt); world-readable, so the app (and doctor) can read it.
+func gateStatusPath() string { return platform.Get().GateStatusPath }
 
 const (
 	// gateStaleAfter: a result older than this means the 5-minute check
@@ -103,11 +104,11 @@ func gateStatusCheck(path string, now time.Time) api.Check {
 	case now.Sub(g.TS) > gateStaleAfter:
 		c.Status = api.CheckWarn
 		c.Detail = fmt.Sprintf("the last gate check ran %s ago: the 5-minute check has stopped", now.Sub(g.TS).Round(time.Minute))
-		c.Fix = "Start it: `sudo systemctl enable --now foxess-gate-check.timer`."
+		c.Fix = "Start it: " + platform.Get().StartGateCheck + "."
 	case g.Result == gateRuleLoss:
 		c.Status = api.CheckFail
 		c.Detail = "the last check found rule loss (" + g.Detail + ") and re-applied the gate"
-		c.Fix = "See `journalctl -t foxess-gate -n 20`; the next check (within 5 minutes) confirms the re-apply."
+		c.Fix = "See " + platform.Get().GateLogs + "; the next check (within 5 minutes) confirms the re-apply."
 	default:
 		c.Status = api.CheckOK
 		c.Detail = fmt.Sprintf("the rules were in place %s ago", now.Sub(g.TS).Round(time.Minute))

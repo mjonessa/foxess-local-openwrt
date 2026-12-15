@@ -58,7 +58,7 @@ RULE_PRIORITY=3000
 TABLE="foxess_gate"
 APPLY="${APPLY:-/usr/local/lib/foxess-local/apply-gate.sh}"
 CONNTRACK="${CONNTRACK:-conntrack}"
-GATEWAY_IP="${GATEWAY_IP:-$(ip -4 route get "$INVERTER_IP" 2>/dev/null | grep -oP 'src \K[\d.]+' | tail -1)}"
+GATEWAY_IP="${GATEWAY_IP:-$(ip -4 route get "$INVERTER_IP" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | tail -1)}"
 
 fail=0
 first_problem=""
@@ -119,8 +119,11 @@ fi
 # src=.. dst=.. sport=.. dport=.. [ASSURED] ..." — the original tuple,
 # then the reply tuple; only the first names the inverter's destination
 while IFS= read -r line; do
-    dport="$(grep -oP 'dport=\K[0-9]+' <<<"$line" | head -n 1)"
-    dst="$(grep -oP 'dst=\K[\d.]+' <<<"$line" | head -n 1)"
+    # bash's =~ takes the leftmost match (the original tuple); no grep -P,
+    # which busybox (OpenWrt) lacks
+    dport="" dst=""
+    [[ "$line" =~ dport=([0-9]+) ]] && dport="${BASH_REMATCH[1]}"
+    [[ "$line" =~ dst=([0-9.]+) ]] && dst="${BASH_REMATCH[1]}"
     case "$dport" in
     "$TPROXY_PORT" | 123)
         continue

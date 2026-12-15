@@ -16,6 +16,7 @@ import (
 
 	"foxesslocal/internal/api"
 	"foxesslocal/internal/config"
+	"foxesslocal/internal/platform"
 )
 
 // applyGate is the installed gate script (its show mode is read-only).
@@ -39,6 +40,8 @@ type doctorEnv struct {
 	url     string // the app's base URL; "" = from the config's http_listen
 	token   string // FOXESS_TOKEN: the readiness details need one
 	root    bool
+	// kind is the service manager (systemd or OpenWrt's procd).
+	kind platform.Kind
 	// run runs a command: its output, exit code, and an error when it
 	// could not run at all.
 	run func(name string, args ...string) (string, int, error)
@@ -63,6 +66,7 @@ func doctorCmd(args []string) int {
 		url:     *url,
 		token:   os.Getenv("FOXESS_TOKEN"),
 		root:    os.Geteuid() == 0,
+		kind:    platform.Current(),
 		run: func(name string, args ...string) (string, int, error) {
 			out, err := exec.Command(name, args...).CombinedOutput() //nolint:gosec // G204: fixed commands and unit names
 			if ee, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -181,6 +185,9 @@ func unitProps(env doctorEnv, unit string) map[string]string {
 
 // doctorServices checks the app and gate units, and the last gate check.
 func doctorServices(env doctorEnv) []api.Check {
+	if env.kind == platform.OpenWrt {
+		return doctorServicesOpenWrt(env)
+	}
 	app := api.Check{ID: "service", Title: "Service (foxess-local)"}
 	p := unitProps(env, "foxess-local.service")
 	if p == nil || p["LoadState"] == "not-found" {
@@ -191,16 +198,16 @@ func doctorServices(env doctorEnv) []api.Check {
 	switch {
 	case p["ActiveState"] != unitActive:
 		app.Status, app.Detail = api.CheckFail, fmt.Sprintf("%s (%s), restarted %d times", p["ActiveState"], p["SubState"], restarts)
-		app.Fix = "See why: `journalctl -u foxess-local -n 50`."
+		app.Fix = "See why: " + hints(env).AppLogs + "."
 	case restarts > 0:
 		app.Status = api.CheckWarn
 		app.Detail = fmt.Sprintf("running, but systemd restarted it %d times since it was last started", restarts)
-		app.Fix = "See why it stopped: `journalctl -u foxess-local -b | grep -iE 'fatal|panic|error'`."
+		app.Fix = "See why it stopped: " + hints(env).AppCrashLogs + "."
 	default:
 		app.Status, app.Detail = api.CheckOK, "running"
 	}
 	return []api.Check{app, unitCheck(env, "foxess-gate.service", "Gate (foxess-gate)",
-		"Start it: `sudo systemctl start foxess-gate`."), lastGateCheck(env)}
+		"Start it: "+hints(env).StartGate+"."), lastGateCheck(env)}
 }
 
 // unitCheck: a unit that should be active.
@@ -209,7 +216,7 @@ func unitCheck(env doctorEnv, unit, title, fix string) api.Check {
 	p := unitProps(env, unit)
 	switch {
 	case p == nil || p["LoadState"] == "not-found":
-		c.Status, c.Detail, c.Fix = api.CheckFail, "not installed", "Re-run `sudo bash installer.sh install` (it keeps the config)."
+		c.Status, c.Detail, c.Fix = api.CheckFail, "not installed", "Re-run "+hints(env).Reinstall+" (it keeps the config)."
 	case p["ActiveState"] != unitActive:
 		c.Status, c.Detail, c.Fix = api.CheckFail, p["ActiveState"], fix
 	default:
@@ -222,7 +229,7 @@ func unitCheck(env doctorEnv, unit, title, fix string) api.Check {
 // result (a failure means it found RULE-LOSS and re-applied the gate).
 func lastGateCheck(env doctorEnv) api.Check {
 	c := unitCheck(env, "foxess-gate-check.timer", "Last gate check",
-		"Start it: `sudo systemctl enable --now foxess-gate-check.timer`.")
+		"Start it: "+hints(env).StartGateCheck+".")
 	if c.Status != api.CheckOK {
 		return c
 	}
@@ -233,7 +240,7 @@ func lastGateCheck(env doctorEnv) api.Check {
 	default:
 		c.Status = api.CheckFail
 		c.Detail = "the last check failed (" + r + "): it found RULE-LOSS or could not re-apply the gate"
-		c.Fix = "See `journalctl -t foxess-gate -n 20`; re-apply with `sudo systemctl restart foxess-gate`."
+		c.Fix = "See " + hints(env).GateLogs + "; re-apply with " + hints(env).RestartGate + "."
 	}
 	return c
 }
@@ -242,12 +249,12 @@ func lastGateCheck(env doctorEnv) api.Check {
 func doctorGateRules(env doctorEnv) api.Check {
 	c := api.Check{ID: "gate_rules", Title: "Gate rules"}
 	if !env.root {
-		c.Status, c.Detail = api.CheckPending, "not checked: reading the firewall needs root — run `sudo foxess-local doctor`"
+		c.Status, c.Detail = api.CheckPending, "not checked: reading the firewall needs root — run `sudo foxess-local doctor` (as root on OpenWrt)"
 		return c
 	}
 	if _, code, err := env.run(applyGate, "show"); err != nil || code != 0 {
 		c.Status, c.Detail = api.CheckFail, "the gate's table or routing is missing: the inverter is not filtered"
-		c.Fix = "Re-apply it: `sudo systemctl restart foxess-gate`."
+		c.Fix = "Re-apply it: " + hints(env).RestartGate + "."
 		return c
 	}
 	c.Status, c.Detail = api.CheckOK, "table and routing present"
@@ -260,7 +267,7 @@ func doctorApp(env doctorEnv, base string) []api.Check {
 	code, _, err := env.get(base+"/healthz", "")
 	if err != nil || code != http.StatusOK {
 		c.Status, c.Detail = api.CheckFail, "not answering at "+base
-		c.Fix = "See why: `journalctl -u foxess-local -n 50`."
+		c.Fix = "See why: " + hints(env).AppLogs + "."
 		return []api.Check{c}
 	}
 	c.Status, c.Detail = api.CheckOK, "answering at "+base
@@ -283,4 +290,83 @@ func doctorApp(env doctorEnv, base string) []api.Check {
 		})
 	}
 	return out
+}
+
+// hints are the owner-facing commands for env's platform (systemd when
+// unset, as in tests that predate the OpenWrt port).
+func hints(env doctorEnv) platform.Hints {
+	if env.kind == "" {
+		return platform.For(platform.Systemd)
+	}
+	return platform.For(env.kind)
+}
+
+// procdInstance is one instance in `ubus call service list`'s answer.
+type procdInstance struct {
+	Running bool `json:"running"`
+	PID     int  `json:"pid"`
+	Exit    *int `json:"exit_code"`
+}
+
+// procdService reads procd's view of an init script's instances (nil
+// when ubus is missing or the service is not registered).
+func procdService(env doctorEnv, name string) map[string]procdInstance {
+	out, code, err := env.run("ubus", "call", "service", "list", `{"name":"`+name+`"}`)
+	if err != nil || code != 0 {
+		return nil
+	}
+	var r map[string]struct {
+		Instances map[string]procdInstance `json:"instances"`
+	}
+	if json.Unmarshal([]byte(out), &r) != nil {
+		return nil
+	}
+	svc, ok := r[name]
+	if !ok {
+		return nil
+	}
+	return svc.Instances
+}
+
+// doctorServicesOpenWrt checks the procd service, the gate's init
+// script and the cron rule-loss check (installer-openwrt.sh).
+func doctorServicesOpenWrt(env doctorEnv) []api.Check {
+	h := hints(env)
+	app := api.Check{ID: "service", Title: "Service (foxess-local)"}
+	inst := procdService(env, "foxess-local")
+	running := false
+	for _, i := range inst {
+		running = running || i.Running
+	}
+	switch {
+	case inst == nil:
+		app.Status, app.Detail = api.CheckFail, "procd has no running foxess-local service"
+		app.Fix = "Start it: `/etc/init.d/foxess-local start`; if it will not stay up, see " + h.AppLogs + "."
+	case !running:
+		app.Status, app.Detail = api.CheckFail, "registered with procd but not running"
+		app.Fix = "See why: " + h.AppCrashLogs + "."
+	default:
+		app.Status, app.Detail = api.CheckOK, "running (procd)"
+	}
+
+	gate := api.Check{ID: "foxess-gate", Title: "Gate (foxess-gate)"}
+	if _, code, err := env.run("/etc/init.d/foxess-gate", "enabled"); err != nil {
+		gate.Status, gate.Detail, gate.Fix = api.CheckFail, "not installed", "Re-run "+h.Reinstall+" (it keeps the config)."
+	} else if code != 0 {
+		gate.Status, gate.Detail, gate.Fix = api.CheckFail, "not enabled at boot", "Enable it: `/etc/init.d/foxess-gate enable && /etc/init.d/foxess-gate start`."
+	} else {
+		gate.Status, gate.Detail = api.CheckOK, "enabled at boot"
+	}
+
+	cron := api.Check{ID: "gate_check", Title: "Gate check (cron, every 5 minutes)"}
+	tab, code, err := env.run("crontab", "-l")
+	switch {
+	case err != nil || code != 0:
+		cron.Status, cron.Detail = api.CheckPending, "not checked: root's crontab is readable as root only"
+	case !strings.Contains(tab, "check-gate.sh"):
+		cron.Status, cron.Detail, cron.Fix = api.CheckFail, "no check-gate.sh entry in root's crontab", "Start it: "+h.StartGateCheck+"."
+	default:
+		cron.Status, cron.Detail = api.CheckOK, "scheduled (its last result is the Egress gate readiness line below)"
+	}
+	return []api.Check{app, gate, cron}
 }

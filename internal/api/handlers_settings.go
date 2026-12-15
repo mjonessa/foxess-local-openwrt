@@ -11,6 +11,7 @@ import (
 	"foxesslocal/internal/quirks"
 
 	"foxesslocal/internal/identity"
+	"foxesslocal/internal/platform"
 	"foxesslocal/internal/settings"
 )
 
@@ -417,29 +418,40 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, _ *http.Request, tk 
 }
 
 // gatewayFix is the usual cure for an inverter that does not reach us.
-const gatewayFix = "Set the inverter's network gateway to this machine's address (in the dongle's " +
-	"network settings, or with a DHCP reservation whose gateway option points here), then wait a few " +
-	"minutes or power-cycle the inverter. If it still does not connect, check the gate with " +
-	"`sudo /usr/local/lib/foxess-local/apply-gate.sh show` and `journalctl -u foxess-local`."
+// On OpenWrt the router normally already is the inverter's gateway.
+func gatewayFix() string {
+	if platform.Current() == platform.OpenWrt {
+		return "This router should already be the inverter's gateway: check the dongle has a fixed address " +
+			"(a DHCP reservation) and the router as its gateway, then wait a few minutes or power-cycle the " +
+			"inverter. If it still does not connect, check the gate with " +
+			"`/usr/local/lib/foxess-local/apply-gate.sh show` and " + platform.Get().AppLogs + "."
+	}
+	return "Set the inverter's network gateway to this machine's address (in the dongle's " +
+		"network settings, or with a DHCP reservation whose gateway option points here), then wait a few " +
+		"minutes or power-cycle the inverter. If it still does not connect, check the gate with " +
+		"`sudo /usr/local/lib/foxess-local/apply-gate.sh show` and " + platform.Get().AppLogs + "."
+}
 
 // noInverterFix is the cure for an install without an inverter address.
-const noInverterFix = "On an OpenStick appliance, the setup wizard sets it. Otherwise re-run the installer " +
-	"with the inverter's address: `sudo ./installer.sh install --inverter-ip <address>`."
+func noInverterFix() string {
+	return "On an OpenStick appliance, the setup wizard sets it. Otherwise re-run the installer " +
+		"with the inverter's address: " + platform.Get().InstallWithIP + "."
+}
 
 func (s *Server) checkConnected(st State) Check {
 	c := Check{ID: ReadyInverterConnected, Title: "Inverter connected"}
 	switch {
 	case !st.Online && s.noInverter != nil && s.noInverter():
-		c.Status, c.Detail, c.Fix = checkWarn, "no inverter address is configured yet", noInverterFix
+		c.Status, c.Detail, c.Fix = checkWarn, "no inverter address is configured yet", noInverterFix()
 	case st.Online:
 		c.Status, c.Detail = checkOK, "connected, with readings in the last 15 seconds"
 	case st.AsOf != nil && s.clock().Sub(*st.AsOf) < OnlineWindow:
 		c.Status, c.Detail = checkPending, "data arrived just now; waiting for the live readings to settle"
 	case st.AsOf != nil:
 		ago := s.clock().Sub(*st.AsOf).Round(time.Second)
-		c.Status, c.Detail, c.Fix = checkFail, fmt.Sprintf("no readings for %s (last at %s)", ago, st.AsOf.In(time.Local).Format("2006-01-02 15:04")), gatewayFix
+		c.Status, c.Detail, c.Fix = checkFail, fmt.Sprintf("no readings for %s (last at %s)", ago, st.AsOf.In(time.Local).Format("2006-01-02 15:04")), gatewayFix()
 	default:
-		c.Status, c.Detail, c.Fix = checkFail, "the inverter has not connected yet", gatewayFix
+		c.Status, c.Detail, c.Fix = checkFail, "the inverter has not connected yet", gatewayFix()
 	}
 	return c
 }
