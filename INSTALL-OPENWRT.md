@@ -93,6 +93,10 @@ same way.
 
 ## Things to know
 
+- **Pass `--inverter-mac`.** The router is also the dongle's DHCP server,
+  and a DHCP discover comes from 0.0.0.0, so the gate can only let it
+  through by MAC. Without the MAC, renewals still pass by address, but a
+  dongle that has lost its lease cannot get it back.
 - **Flow offloading** (software or hardware) doesn't affect the
   intercepted connection, because TPROXY delivers it to the router
   itself, not forwarded. Power-cycle the dongle after installing so no

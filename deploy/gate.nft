@@ -21,6 +21,7 @@
 #   UDP/TCP 53 -> local resolver (observation only — the inverter dials
 #               raw IPs)
 #   UDP 123    -> NTP
+#   UDP 67     -> local DHCP server (when this machine is one, e.g. a router)
 #
 # IPv6: the dongle shows no IPv6 address (the gateway host's neighbour table,
 # 2026-11-17). foxess_gate6 drops anything the dongle would route through
@@ -38,6 +39,11 @@ table ip foxess_gate {
 	chain input_deny {
 		type filter hook input priority filter
 		meta mark 0x1 accept
+		# DHCP to this machine: needed when it is also the DHCP server (an
+		# OpenWrt router). A discover comes from 0.0.0.0, so only the MAC
+		# line matches it; a renewal is unicast from the inverter's address.
+		ip saddr @INVERTER_IP@ udp sport 68 udp dport 67 counter accept
+		ether saddr @INVERTER_MAC@ udp sport 68 udp dport 67 counter accept
 		ip saddr @INVERTER_IP@ udp dport 53 counter accept
 		ip saddr @INVERTER_IP@ tcp dport 53 counter accept
 		ether saddr @INVERTER_MAC@ udp dport 53 counter accept
