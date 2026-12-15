@@ -1,6 +1,7 @@
 package api
 
 import (
+	"foxesslocal/internal/platform"
 	"foxesslocal/internal/siteclock"
 )
 
@@ -29,13 +30,13 @@ func clockKeepingCheck(st siteclock.Status) Check {
 	switch {
 	case st.Held != "" && st.HostUnsynced:
 		c.Status, c.Detail = checkWarn, "corrections are held: "+st.Held
-		c.Fix = "Check this machine's time synchronisation (`timedatectl`). foxess-local reads systemd-timesyncd's mark of a synchronised clock, else the kernel's NTP state; the journal (`journalctl -u foxess-local`) says which it could not read."
+		c.Fix = "Check this machine's time synchronisation (" + platform.Get().ClockSync + "). foxess-local reads systemd-timesyncd's mark of a synchronised clock, else the kernel's NTP state; the log (" + platform.Get().AppLogs + ") says which it could not read."
 	case st.Held != "":
 		c.Status, c.Detail = checkWarn, "corrections are held: "+st.Held
 		c.Fix = "See \"Clocks agree\": set the inverter's clock, or choose the right time zone."
 	case st.Last != nil && st.Last.Kind == siteclock.EventFailed:
 		c.Status, c.Detail = checkWarn, "the last correction, at "+st.Last.At.UTC().Format(clockKeepingStamp)+", failed: "+st.Last.Summary
-		c.Fix = "It is tried again within the hour. If it keeps failing, see Activity (source clock-sync) and the journal (`journalctl -u foxess-local`)."
+		c.Fix = "It is tried again within the hour. If it keeps failing, see Activity (source clock-sync) and the log (" + platform.Get().AppLogs + ")."
 	case st.Last != nil:
 		c.Detail = "last corrected at " + st.Last.At.UTC().Format(clockKeepingStamp) + ": " + st.Last.Summary
 	default:

@@ -93,7 +93,8 @@ gateway_ip() {
         return
     fi
     # the source we use to reach the inverter = this box's LAN IP
-    ip -4 route get "$INVERTER_IP" 2>/dev/null | grep -oP 'src \K[\d.]+' | tail -1
+    # sed, not grep -P: busybox grep (OpenWrt) has no -P
+    ip -4 route get "$INVERTER_IP" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | tail -1
 }
 
 # The presence checks read the whole listing before matching it: piped

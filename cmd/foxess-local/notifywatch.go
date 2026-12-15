@@ -205,7 +205,7 @@ func (h *handle) startNotify(ctx context.Context) {
 		defer sub.Close()
 		watchNotices(ctx, sub.Events(), h.notifier.Notify)
 	}()
-	go watchGateStatus(ctx, gateStatusPath, func(e api.SystemEvent) { h.bus.PublishSystem(e) })
+	go watchGateStatus(ctx, gateStatusPath(), func(e api.SystemEvent) { h.bus.PublishSystem(e) })
 	h.announceRestart()
 	if h.upd == nil {
 		return

@@ -10,6 +10,7 @@ import (
 
 	"foxesslocal/deploy"
 	"foxesslocal/internal/config"
+	"foxesslocal/internal/platform"
 	"foxesslocal/internal/update"
 )
 
@@ -60,7 +61,7 @@ func upgradeCmd(args []string) int {
 		return exitUpgradeFailed
 	}
 	fmt.Printf("installed %s (previous binary kept as foxess-local.prev).\n", v.Latest)
-	fmt.Println("The running service switches to it at its next restart (`sudo systemctl restart foxess-local`).")
+	fmt.Println("The running service switches to it at its next restart (" + platform.Get().RestartApp + ").")
 	fmt.Println("Tip: updating from the web UI (System → Updates) restarts the service for you, no root needed.")
 	return 0
 }

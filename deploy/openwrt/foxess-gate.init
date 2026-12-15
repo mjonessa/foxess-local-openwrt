@@ -1,0 +1,30 @@
+#!/bin/sh /etc/rc.common
+# foxess egress gate (nftables + TPROXY) — stands in for
+# foxess-gate.service. Loaded once the network is up, and again when the
+# LAN interface comes back up (its route is gone while it is down).
+# install: /etc/init.d/foxess-gate (root 0755)
+
+START=21
+STOP=90
+USE_PROCD=1
+APPLY=/usr/local/lib/foxess-local/apply-gate.sh
+
+start_service() {
+	# no inverter address yet: nothing to gate (not a failure)
+	"$APPLY" configured 2>/dev/null || return 0
+	"$APPLY" up
+}
+
+reload_service() {
+	start_service
+}
+
+stop_service() {
+	"$APPLY" configured 2>/dev/null || return 0
+	"$APPLY" down
+}
+
+service_triggers() {
+	procd_add_interface_trigger "interface.*.up" lan /etc/init.d/foxess-gate reload
+	procd_add_reload_trigger firewall
+}

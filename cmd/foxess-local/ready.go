@@ -11,6 +11,7 @@ import (
 
 	"foxesslocal/internal/api"
 	"foxesslocal/internal/diskspace"
+	"foxesslocal/internal/platform"
 )
 
 // tcpListen is /proc/net/tcp's LISTEN state.
@@ -70,7 +71,7 @@ func listenerCheck(addr string, isListening func(port int) bool) api.Check {
 	}
 	c.Status = api.CheckFail
 	c.Detail = fmt.Sprintf("nothing listens on port %d: the inverter cannot connect", port)
-	c.Fix = "After a restart the port can stay held for up to 2 minutes; if it persists, see `journalctl -u foxess-local`."
+	c.Fix = "After a restart the port can stay held for up to 2 minutes; if it persists, see " + platform.Get().AppLogs + "."
 	return c
 }
 
@@ -96,7 +97,7 @@ func diskCheck(free, total, minFree uint64, err error) api.Check {
 // readyChecks are the host's readiness checks (api.WithReadyChecks).
 func (h *handle) readyChecks() []api.Check {
 	free, total, err := diskspace.Free(h.storeDir())
-	gate := gateStatusCheck(gateStatusPath, h.clk())
+	gate := gateStatusCheck(gateStatusPath(), h.clk())
 	if noInverter(gateEnvPath) {
 		gate = gateIdleCheck()
 	}

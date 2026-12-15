@@ -20,6 +20,21 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+### Added
+
+- OpenWrt support (`deploy/openwrt/`, [INSTALL-OPENWRT.md](INSTALL-OPENWRT.md)):
+  an installer for OpenWrt 22.03+ routers (firewall4/nftables, apk or
+  opkg) with procd init scripts for the app, the gate and the boot-time
+  drop, a 5-minute cron gate check, state in `/opt/foxess-local` (OpenWrt's
+  `/var` is RAM), and the upgrade guard run before every start. The app
+  detects OpenWrt and its fix hints and `foxess-local doctor` name procd,
+  `logread` and the init scripts instead of systemd.
+
+### Changed
+
+- The gate scripts no longer need GNU grep (`grep -P`), so they run with
+  busybox.
+
 ### Fixed
 
 - An installer deleting a firmware file the moment it was saved could

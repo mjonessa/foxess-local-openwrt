@@ -1,6 +1,7 @@
 package api
 
 import (
+	"foxesslocal/internal/platform"
 	"net/http"
 )
 
@@ -97,7 +98,7 @@ func (s *Server) checkStore() Check {
 	c := Check{ID: "store", Title: "Database writes"}
 	if err := s.st.Err(); err != nil {
 		c.Status, c.Detail = checkFail, "a write failed: "+err.Error()
-		c.Fix = "Check free space and the journal (`journalctl -u foxess-local`), then restart the service."
+		c.Fix = "Check free space and the log (" + platform.Get().AppLogs + "), then restart the service."
 		return c
 	}
 	c.Status, c.Detail = checkOK, "every write has landed"

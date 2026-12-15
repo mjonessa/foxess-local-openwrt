@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+# foxess egress gate — boot-time drop, before the network (START=20) and
+# firewall4 (START=19). Stands in for foxess-gate-early.service: the
+# inverter is never forwarded unfiltered while the real gate waits, and
+# stays blocked if it fails (fails closed). firewall4 rewrites only its
+# own `inet fw4` table, so this table survives it.
+# install: /etc/init.d/foxess-gate-early (root 0755)
+
+START=11
+APPLY=/usr/local/lib/foxess-local/apply-gate.sh
+
+start() {
+	"$APPLY" configured 2>/dev/null || return 0
+	"$APPLY" early
+}
