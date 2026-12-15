@@ -1,8 +1,9 @@
 package api
 
 import (
-	"foxesslocal/internal/platform"
 	"net/http"
+
+	"foxesslocal/internal/platform"
 )
 
 // Readiness statuses (the /readyz body's status).

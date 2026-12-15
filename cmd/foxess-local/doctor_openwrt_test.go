@@ -26,7 +26,7 @@ func (o openwrtHost) env(t *testing.T) doctorEnv {
 	}
 	return doctorEnv{
 		cfgPath: cfg, root: true, kind: platform.OpenWrt,
-		run: func(name string, args ...string) (string, int, error) {
+		run: func(name string, _ ...string) (string, int, error) {
 			switch {
 			case name == "ubus":
 				if o.ubus == "" {
