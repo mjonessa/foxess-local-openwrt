@@ -372,9 +372,9 @@ version; anything else bumps the patch version.
 - Every schedule save since v0.6.0-rc.10 failed with "no response from
   the inverter within 10s" when a window had its own export limit. The
   save sent all its register reads at once, 14 with the extra one for
-  the window's limit, and the inverter dropped one (13 had worked). Reads
-  now go out one at a time, each after the previous one is answered,
-  as writes already did. A schedule override is fixed too.
+  the window's limit, and the inverter dropped one (13 had worked).
+  Reads now go out one at a time, each after the previous one is
+  answered, as writes already did. A schedule override is fixed too.
 
 - The dashboard's power-flow diagram hid its arrows on any line reading
   below 30 W (e.g. a grid line at 5 W). The arrow is now drawn in the
@@ -512,9 +512,9 @@ version; anything else bumps the patch version.
 - The wide dashboard no longer shows a scrollbar when everything fits:
   the history panel stopped growing past its last chart, and the page
   no longer sits 8 px lower than the window.
-- "Running now" changes when a schedule window starts or ends. It used to
-  keep showing the previous mode until the page was reloaded. The live
-  feed sends a `config` event with `changed: [active-mode]` at the
+- "Running now" changes when a schedule window starts or ends. It used
+  to keep showing the previous mode until the page was reloaded. The
+  live feed sends a `config` event with `changed: [active-mode]` at the
   change.
 - The Schedule page lists a group that is off but comes before an
   enabled one, as "off · free for an override". The inverter runs the
@@ -529,9 +529,9 @@ version; anything else bumps the patch version.
 
 - Schedule override for automations (`PUT /api/v1/schedule/override`): a
   force discharge or force charge from now until a given time, with a
-  cut-off SoC that the inverter enforces. foxess-local puts the window in
-  a free schedule group without moving yours, and clears it again when
-  it ends, when it is cancelled, or after a restart. The token that
+  cut-off SoC that the inverter enforces. foxess-local puts the window
+  in a free schedule group without moving yours, and clears it again
+  when it ends, when it is cancelled, or after a restart. The token that
   started it renews it by asking again with a later end; if the
   automation stops, the override lapses. "Running now" shows who holds
   it and until when, with "End override now".
@@ -543,16 +543,17 @@ version; anything else bumps the patch version.
   foxess-local and from automations, whether or not a notification
   target is set (`GET /api/v1/notices`). The database schema is now v14.
 - `examples/aemo-spike`: an example sidecar that force-discharges while
-  the NEM's dispatch price for your region is high, and tells you through notices. It is a starting point for your own
-  automations, small enough for an OpenStick.
+  the NEM's dispatch price for your region is high, and tells you
+  through notices. It is a starting point for your own automations,
+  small enough for an OpenStick.
 
 ### Fixed
 
-- Cloud forwarding `full` works again. Since 2026-11-20 08:08 UTC it held
-  the cloud's replies to the inverter's registration, so the inverter
-  never finished connecting and sent no data until you switched back.
-  A byte in those replies is a clock, and it ticked over from `6a` to
-  `6b` that morning; foxess-local had taken it for a constant. `off`
+- Cloud forwarding `full` works again. Since 2026-11-20 08:08 UTC it
+  held the cloud's replies to the inverter's registration, so the
+  inverter never finished connecting and sent no data until you switched
+  back. A byte in those replies is a clock, and it ticked over from `6a`
+  to `6b` that morning; foxess-local had taken it for a constant. `off`
   mode had the same fault: its commands went out without the session's
   clock bytes. foxess-local's own replies now carry the clock as the
   cloud's do.
@@ -627,17 +628,17 @@ version; anything else bumps the patch version.
 ### Fixed
 
 - Pages load faster, especially through a reverse proxy or over a slow
-  link. The page files are sent compressed (the app's script shrinks from
-  175 KB to 53 KB), a repeat visit re-downloads only what changed, and
-  the two modules the app needs are fetched alongside it rather than
+  link. The page files are sent compressed (the app's script shrinks
+  from 175 KB to 53 KB), a repeat visit re-downloads only what changed,
+  and the two modules the app needs are fetched alongside it rather than
   after it.
 - The dashboard no longer jumps as it loads. A scrollbar appearing when
   the history filled in narrowed the page, which shrank the flow diagram
   and moved everything below it.
 - Inverter page on a wide screen: the page uses the width. The diagram
-  stays on the left; the work mode, the limits (their groups side by side)
-  and the links fill the right, so the whole page fits a 1080-pixel-high
-  screen.
+  stays on the left; the work mode, the limits (their groups side by
+  side) and the links fill the right, so the whole page fits a
+  1080-pixel-high screen.
 - Dashboard: the two-column layout (the live view beside the history)
   is used only when the whole live view fits the window's height. On a
   wide but short window the bottom of the live view was cut off; it now
@@ -681,22 +682,23 @@ version; anything else bumps the patch version.
   difference waits for you (Setup offers to set the clock,
   `POST /api/v1/clock/set`). A zone the inverter's clock disagrees with
   needs confirming.
-- Cloud firmware updates are visible. When the cloud asks the inverter to
-  update a firmware component (master, slave, manager or the
-  datalogger), Frame messages shows a "Firmware update
-  task" with the component, file, size, CRC and download address (expert
-  and installer); Activity names the file and component instead of
-  "other"; and a notification says what was requested and whether it was
-  blocked (outside a maintenance window) or passed. The notification and
-  Activity leave out the download address, which is tied to your account.
-- OpenStick provisioning (`provision-openstick.sh`, in every release): turns
-  a UZ801-class MSM8916 4G USB stick running the OpenStick Debian image
-  into the inverter's gateway, then installs foxess-local. Idempotent
-  (`--check` reports only). It builds the TPROXY modules the stick's
-  kernel lacks from pinned kernel.org source, pins the package sources
-  to the installed Debian release, adds zram swap, caps the journal,
-  turns Wi-Fi power saving off, and warns about the image's default
-  password (`--ssh-keys-only`). INSTALL.md: "On an OpenStick".
+- Cloud firmware updates are visible. When the cloud asks the inverter
+  to update a firmware component (master, slave, manager or the
+  datalogger), Frame messages shows a "Firmware update task" with the
+  component, file, size, CRC and download address (expert and
+  installer); Activity names the file and component instead of "other";
+  and a notification says what was requested and whether it was blocked
+  (outside a maintenance window) or passed. The notification and
+  Activity leave out the download address, which is tied to your
+  account.
+- OpenStick provisioning (`provision-openstick.sh`, in every release):
+  turns a UZ801-class MSM8916 4G USB stick running the OpenStick Debian
+  image into the inverter's gateway, then installs foxess-local.
+  Idempotent (`--check` reports only). It builds the TPROXY modules the
+  stick's kernel lacks from pinned kernel.org source, pins the package
+  sources to the installed Debian release, adds zram swap, caps the
+  journal, turns Wi-Fi power saving off, and warns about the image's
+  default password (`--ssh-keys-only`). INSTALL.md: "On an OpenStick".
 - A write delay for fragile storage (SD cards, eMMC: OpenStick-class
   boards). New readings wait in memory and are written in fewer, larger
   batches, every 60 s by default (`[store] write_delay_s`, 0–900;
@@ -719,9 +721,9 @@ version; anything else bumps the patch version.
   the Home Assistant Energy dashboard.
 - The write budget is visible: `/state.write_budget` per setting
   (`limit`, `remaining`, `window_s`, `next_free_at`), and config events
-  carry it. A refused write's 429 names the `setting` and `next_free_at`,
-  with a `Retry-After` header. The limits are configurable
-  (`[writes] per_hour`, `[writes.per_setting]`).
+  carry it. A refused write's 429 names the `setting` and
+  `next_free_at`, with a `Retry-After` header. The limits are
+  configurable (`[writes] per_hour`, `[writes.per_setting]`).
 - `/config.time_zone_name`: the host's IANA time zone.
 - Prereleases: `make tag PRE=1` tags `vX.Y.Z-rc.N`, and CI drafts it as
   a GitHub prerelease. Installations are offered prereleases only when

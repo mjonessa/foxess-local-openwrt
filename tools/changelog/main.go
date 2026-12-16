@@ -4,7 +4,7 @@
 //	changelog next -from v0.1.1 [-bump minor]  # the next version, from the Unreleased entries
 //	changelog release -version v0.1.2 [-date YYYY-MM-DD]  # Unreleased becomes that version
 //	changelog notes -version v0.1.2            # that version's section (the release notes)
-//	changelog check [-tags]                    # semver and bump rules (check.go); -tags: against the git tags
+//	changelog check [-tags]                    # semver, width and bump rules (check.go); -tags: against the git tags
 //
 // The bump: Breaking or Removed → major (minor before 1.0); Added →
 // minor; Changed, Deprecated, Fixed, Security → patch. -bump may raise
