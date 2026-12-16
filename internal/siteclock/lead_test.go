@@ -391,3 +391,32 @@ func TestSyncerRetriesABusySlot(t *testing.T) {
 		t.Errorf("the retries reused a stale aim: %v", walls)
 	}
 }
+
+// TestSyncerBusyDoesNotConsumeTheHour (Greptile, 2026-12-16): when every
+// attempt meets a busy poll, nothing reached the wire, so the hourly
+// gap is not consumed: the next tick tries again — a settings round can
+// outlast the retries.
+func TestSyncerBusyDoesNotConsumeTheHour(t *testing.T) {
+	m := &inverterSim{oneWay: 20 * time.Millisecond}
+	m.zone, _ = Zone("Australia/Melbourne")
+	m.now = time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	m.setAt, m.base = m.now.Add(-2*time.Hour), 31*time.Second
+	s := m.syncer(5 * time.Second)
+	inner := s.Set
+	s.Set = func(context.Context, [6]int) error { return fmt.Errorf("submit: %w", ErrSlotBusy) }
+	s.Tick(context.Background())
+	if len(m.writes) != 0 {
+		t.Fatalf("writes %v, want none", m.writes)
+	}
+	if st := s.Status(); st.Last != nil {
+		t.Fatalf("a refused correction recorded %+v", st.Last)
+	}
+	// The next tick, a minute later, tries again: the hour has not
+	// passed, and nothing was sent.
+	m.now = m.now.Add(time.Minute)
+	s.Set = inner
+	s.Tick(context.Background())
+	if len(m.writes) != 1 {
+		t.Fatalf("the next tick did not retry: writes %v", m.writes)
+	}
+}

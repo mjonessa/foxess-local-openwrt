@@ -23,6 +23,7 @@ type commandResponse struct {
 	status     int
 	body       any
 	retryAfter time.Duration // > 0: a Retry-After header (write_budget)
+	err        error         // the gateway refusal, if Submit failed
 }
 
 // commandAuditDetail is the /audit row for one operator command (the
@@ -175,7 +176,9 @@ func (s *Server) commandOutcome(out workerOut, tk Token, summary string, readBac
 				Detail: fmt.Sprintf("write refused for %s by %s: %v", summary, tk.Name, out.submitErr),
 			})
 		}
-		return s.submitResponse(out.submitErr)
+		resp := s.submitResponse(out.submitErr)
+		resp.err = out.submitErr
+		return resp
 	case out.queued:
 		return commandResponse{status: http.StatusServiceUnavailable, body: offlineProblem("no active inverter flow; the command stays queued")}
 	case out.waitErr == nil && out.res.Status == gateway.StatusAcked:

@@ -59,7 +59,7 @@ type Syncer struct {
 	// Sleep waits before an aimed write (nil: a timer).
 	Sleep func(ctx context.Context, d time.Duration) bool
 
-	lastWrite  time.Time // when the last write was attempted
+	lastWrite  time.Time // when the last write reached the wire: the hourly gap anchor
 	leadLoaded bool
 
 	mu        sync.Mutex
@@ -179,7 +179,6 @@ func (s *Syncer) Tick(ctx context.Context) {
 	if !s.Online() || now.Sub(s.lastWrite) < minGap {
 		return
 	}
-	s.lastWrite = now
 	var oneWay time.Duration
 	if precise {
 		oneWay = half(est.RoundTrip)
@@ -257,11 +256,19 @@ func (s *Syncer) write(ctx context.Context, zone *time.Location, v Verdict, off 
 			return // the context ended: no event, as for the aim sleep
 		}
 	}
+	if errors.Is(err, ErrSlotBusy) {
+		// Every attempt met a busy poll: nothing reached the wire, so
+		// the hourly gap is not consumed — a settings round can outlast
+		// the retries, and the next tick tries again with a fresh aim.
+		s.logger().Info("clock: the gateway was busy; the correction waits for the next tick")
+		return
+	}
+	now := s.Clock()
+	s.lastWrite = now
 	set := wallText(wall)
 	if target != 0 {
 		set += fmt.Sprintf(", %s s %s, leading the drift (%s)", seconds(target.Abs()), aheadBehind(target), ordinal(lead))
 	}
-	now := s.Clock()
 	e := Event{At: now, Kind: EventCorrected, Summary: fmt.Sprintf("the inverter's clock was %s (%s); set to %s", off, why, set)}
 	if err != nil {
 		e.Kind, e.Err = EventFailed, err.Error()

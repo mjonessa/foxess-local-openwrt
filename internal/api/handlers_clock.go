@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -16,6 +17,16 @@ const regRTCCount = siteclock.ClockRegs
 
 // actionSetClock is the setup check's one-press remedy: POST /clock/set.
 const actionSetClock = "set_clock"
+
+// manualClockRetries/manualClockRetryGap: how long POST /clock/set
+// waits when the gateway refuses it behind a poll read (~tens of ms per
+// read, longer through a settings round): every attempt rebuilds the
+// wall time from a fresh now, so the write that finally lands is never
+// stale.
+const (
+	manualClockRetries  = 10
+	manualClockRetryGap = 2 * time.Second
+)
 
 // siteZone is the site's time zone (settings), nil until chosen. The
 // host's zone is never used in its place.
@@ -151,17 +162,31 @@ func (s *Server) handleClockSet(w http.ResponseWriter, r *http.Request, tk Token
 		})
 		return
 	}
-	now := s.clock()
-	wall := siteclock.Wall(z, now)
-	params := map[gateway.Param]int{}
-	for i, k := range []gateway.Param{
-		gateway.ParamYear, gateway.ParamMonth, gateway.ParamDay,
-		gateway.ParamHour, gateway.ParamMinute, gateway.ParamSecond,
-	} {
-		params[k] = wall[i]
+	var resp commandResponse
+	for attempt := 0; ; attempt++ {
+		// Every attempt rebuilds the wall time from a fresh now: a
+		// refusal leaves the slot to whoever holds it, and the write
+		// that finally lands must not carry a stale time.
+		now := s.clock()
+		wall := siteclock.Wall(z, now)
+		params := map[gateway.Param]int{}
+		for i, k := range []gateway.Param{
+			gateway.ParamYear, gateway.ParamMonth, gateway.ParamDay,
+			gateway.ParamHour, gateway.ParamMinute, gateway.ParamSecond,
+		} {
+			params[k] = wall[i]
+		}
+		at := now.In(z).Format("2006-01-02T15:04:05")
+		resp = s.runCommand(r, tk, gateway.Command{Kind: gateway.KindClock, Params: params},
+			fmt.Sprintf("clock set to %s (%s)", strings.Replace(at, "T", " ", 1), z), clockSet{SetTo: at, TimeZone: z.String()})
+		if !errors.Is(resp.err, gateway.ErrInFlight) || attempt >= manualClockRetries {
+			break
+		}
+		select {
+		case <-time.After(s.manualClockRetryGap):
+		case <-r.Context().Done():
+			return // the client went away; nothing was sent
+		}
 	}
-	at := now.In(z).Format("2006-01-02T15:04:05")
-	resp := s.runCommand(r, tk, gateway.Command{Kind: gateway.KindClock, Params: params},
-		fmt.Sprintf("clock set to %s (%s)", strings.Replace(at, "T", " ", 1), z), clockSet{SetTo: at, TimeZone: z.String()})
 	s.writeCommand(w, resp)
 }

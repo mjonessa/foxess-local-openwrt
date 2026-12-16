@@ -59,11 +59,15 @@ const (
 	dirC2S = "c2s"
 )
 
-// vclock is the injected virtual clock.
-type vclock struct{ now time.Time }
+// vclock is the injected virtual clock (safe for concurrent use: the
+// request goroutines read it while a test moves it).
+type vclock struct {
+	mu  sync.Mutex
+	now time.Time
+}
 
-func (c *vclock) get() time.Time          { return c.now }
-func (c *vclock) advance(d time.Duration) { c.now = c.now.Add(d) }
+func (c *vclock) get() time.Time          { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
+func (c *vclock) advance(d time.Duration) { c.mu.Lock(); defer c.mu.Unlock(); c.now = c.now.Add(d) }
 
 // ---------- the scripted inverter ----------
 

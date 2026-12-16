@@ -126,6 +126,9 @@ type Server struct {
 	noInverter func() bool
 	// clockKeeping is the clock syncer's state (WithClockKeeping).
 	clockKeeping func() siteclock.Status
+	// manualClockRetryGap is how long POST /clock/set waits between
+	// refusals while the gateway holds the slot behind a poll.
+	manualClockRetryGap time.Duration
 	// routes are the registered patterns ("METHOD /path"), in order: the
 	// spec parity test checks api/openapi.yaml against them.
 	routes []string
@@ -219,6 +222,7 @@ func New(st *store.Store, gw *gateway.Gateway, maint MaintenanceState, tok *Toke
 			PublicReadOnly: true, // config default ([access] public_read_only, spec §5.5)
 		},
 	}
+	s.manualClockRetryGap = manualClockRetryGap
 	for _, o := range opts {
 		o(s)
 	}
