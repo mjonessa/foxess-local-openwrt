@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"foxesslocal/internal/gateway"
@@ -141,10 +142,18 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 		writeProblem(w, http.StatusBadRequest, *p)
 		return
 	}
+	// the audit row names what the save changed, not just the registers
+	// it wrote: diff against the table the store knew before the write
+	summary := "schedule push (48000 enabled, 48010 x80)"
+	if held, _, err := s.storedSchedule(); err == nil && len(held.Groups) > 0 {
+		if d := scheduleChangeSummary(held, readBack, req.Groups); d != "" {
+			summary = "schedule push: " + d
+		}
+	}
 	resp := s.runCommand(r, tk, gateway.Command{
 		Kind:   gateway.KindSchedule,
 		Params: params,
-	}, "schedule push (48000 enabled, 48010 x80)", readBack)
+	}, summary, readBack)
 	s.writeCommand(w, resp)
 }
 
@@ -519,6 +528,98 @@ const (
 	socMaxPct     = 100
 	slotFdPwrMaxW = 10500
 )
+
+// scheduleChangeSummary describes what a schedule save changes, for the
+// audit row: the master switch and each group's changed fields, old →
+// new. A group that stays off contributes nothing — an off group's
+// stored fields are placeholders — and an on/off flip is reported as
+// such. sent carries the request's export limits: the read-back omits
+// them, and an absent limit keeps what the inverter holds. An empty
+// old schedule means no baseline is known (not "off"): no diff.
+func scheduleChangeSummary(old, next Schedule, sent []scheduleGroupReq) string {
+	var parts []string
+	// old.Enabled is "off" only against a known table: an empty old
+	// schedule means the store had never read one (unknown, not off)
+	if len(old.Groups) > 0 && old.Enabled != next.Enabled {
+		parts = append(parts, "scheduler "+boolFlip(old.Enabled))
+	}
+	oldByIndex := make(map[int]ScheduleGroup, len(old.Groups))
+	for _, g := range old.Groups {
+		oldByIndex[g.Index] = g
+	}
+	sentExport := make(map[int]int, len(sent)) // index → limit; only explicit ones
+	for i := range sent {
+		if sent[i].ExportLimitW != nil {
+			sentExport[sent[i].Index] = *sent[i].ExportLimitW
+		}
+	}
+	for _, g := range next.Groups {
+		o, ok := oldByIndex[g.Index]
+		if !ok {
+			continue
+		}
+		parts = append(parts, scheduleGroupDiff(o, g, sentExport)...)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// scheduleGroupDiff names one group's changes, old → new. An on/off
+// flip is its only part (an off group's other fields are placeholders);
+// two off groups contribute nothing.
+func scheduleGroupDiff(o, g ScheduleGroup, sentExport map[int]int) []string {
+	if o.Enabled != g.Enabled {
+		return []string{fmt.Sprintf("G%d %s", g.Index, boolFlip(o.Enabled))}
+	}
+	if !g.Enabled {
+		return nil
+	}
+	var parts []string
+	if o.Start != g.Start || o.End != g.End {
+		parts = append(parts, fmt.Sprintf("G%d window %s–%s → %s–%s", g.Index, o.Start, o.End, g.Start, g.End))
+	}
+	if o.WorkMode != g.WorkMode {
+		parts = append(parts, fmt.Sprintf("G%d mode %s → %s", g.Index, o.WorkMode, g.WorkMode))
+	}
+	if o.MaxSocPct != g.MaxSocPct {
+		parts = append(parts, fmt.Sprintf("G%d max SoC %d%% → %d%%", g.Index, o.MaxSocPct, g.MaxSocPct))
+	}
+	if o.MinSocOnGridPct != g.MinSocOnGridPct {
+		parts = append(parts, fmt.Sprintf("G%d min SoC %d%% → %d%%", g.Index, o.MinSocOnGridPct, g.MinSocOnGridPct))
+	}
+	if o.FdSocPct != g.FdSocPct {
+		parts = append(parts, fmt.Sprintf("G%d target SoC %d%% → %d%%", g.Index, o.FdSocPct, g.FdSocPct))
+	}
+	if o.FdPwrW != g.FdPwrW {
+		parts = append(parts, fmt.Sprintf("G%d power %d W → %d W", g.Index, o.FdPwrW, g.FdPwrW))
+	}
+	if v, ok := sentExport[g.Index]; ok && exportLabel(v) != exportLabelPtr(o.ExportLimitW) {
+		parts = append(parts, fmt.Sprintf("G%d export limit %s → %s", g.Index, exportLabelPtr(o.ExportLimitW), exportLabel(v)))
+	}
+	return parts
+}
+
+// boolFlip names an on/off change.
+func boolFlip(was bool) string {
+	if was {
+		return "on → off"
+	}
+	return "off → on"
+}
+
+// exportLabel names a window export limit; exportLimitNone reads "none".
+func exportLabel(w int) string {
+	if w >= exportLimitNone {
+		return "none"
+	}
+	return fmt.Sprintf("%d W", w)
+}
+
+func exportLabelPtr(p *int) string {
+	if p == nil {
+		return "none"
+	}
+	return exportLabel(*p)
+}
 
 // validateSchedule checks the request (group count, and per group the
 // HH:MM, work-mode, range, and window rules, then the containment-only

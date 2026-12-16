@@ -55,6 +55,11 @@ version; anything else bumps the patch version.
   the sub-second clock estimate, so a tolerance of a few seconds holds.
   The Clock keeping check says how far the last write landed from its
   aim.
+- A schedule save's activity row says what changed: the master switch
+  and each group's fields, old → new ("schedule push: G1 min SoC 10% →
+  7%"), instead of only the registers it wrote. The diff is against the
+  table the store knew before the write; with no table read yet there is
+  nothing to diff against, and the row keeps the register-level summary.
 
 ### Fixed
 

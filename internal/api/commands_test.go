@@ -550,6 +550,189 @@ func TestAuditUnchanged(t *testing.T) {
 	}
 }
 
+// ---------- schedule save summaries ----------
+
+// TestScheduleChangeSummary: the audit summary of a schedule save names
+// what changed — the master switch and each group's fields, old → new —
+// instead of the register-level generic. A group that stays off
+// contributes nothing (its stored fields are placeholders); an on/off
+// flip is reported as such.
+func TestScheduleChangeSummary(t *testing.T) {
+	g1 := ScheduleGroup{Index: 1, Enabled: true, Start: tm0800, End: tm1200, WorkMode: workModeSelfUse, MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 10, FdPwrW: 0}
+	mk := func(on bool, gs ...ScheduleGroup) Schedule { return Schedule{Enabled: on, Groups: gs} }
+	g2off := ScheduleGroup{Index: 2, Enabled: false, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse}
+
+	cases := []struct {
+		name      string
+		old, next Schedule
+		want      string
+	}{
+		{
+			name: "min soc change", old: mk(true, g1), next: func() Schedule { g := g1; g.MinSocOnGridPct = 7; return mk(true, g) }(),
+			want: "G1 min SoC 10% → 7%",
+		},
+		{
+			name: "master switch", old: mk(false, g1), next: mk(true, g1),
+			want: "scheduler off → on",
+		},
+		{
+			name: "group turned off reports only the flip",
+			old: mk(true, func() ScheduleGroup {
+				g := g1
+				g.Index = 2
+				g.Start = tm1800
+				g.End = tm2000
+				g.WorkMode = workModeForceDischarge
+				return g
+			}()),
+			next: mk(true, g2off),
+			want: "G2 on → off",
+		},
+		{
+			name: "groups that stay off contribute nothing",
+			old:  mk(true, func() ScheduleGroup { g := g2off; g.Start = "05:00"; g.End = tm0600; return g }()),
+			next: mk(true, g2off),
+			want: "",
+		},
+		{
+			name: "window and mode changes",
+			old:  mk(true, func() ScheduleGroup { g := g1; g.Index = 3; g.Start = tm0600; g.End = tm0800; return g }()),
+			next: mk(true, func() ScheduleGroup {
+				g := g1
+				g.Index = 3
+				g.Start = tm0600
+				g.End = "09:00"
+				g.WorkMode = workModeForceCharge
+				return g
+			}()),
+			want: "G3 window 06:00–08:00 → 06:00–09:00; G3 mode self-use → force-charge",
+		},
+		{
+			name: "no baseline is no diff", old: Schedule{}, next: mk(true, g1),
+			want: "",
+		},
+		{
+			name: "several groups join",
+			old:  mk(true, g1, g2off),
+			next: mk(true, func() ScheduleGroup { g := g1; g.MinSocOnGridPct = 7; return g }(), func() ScheduleGroup { g := g2off; g.Enabled = true; g.Start = tm1800; g.End = tm2000; return g }()),
+			want: "G1 min SoC 10% → 7%; G2 off → on",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := scheduleChangeSummary(c.old, c.next, nil); got != c.want {
+				t.Fatalf("summary %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestScheduleChangeSummaryExportLimits: the window export limit rides
+// in the request (the read-back omits it); absent keeps what the
+// inverter holds.
+func TestScheduleChangeSummaryExportLimits(t *testing.T) {
+	pi := func(v int) *int { return &v }
+	g1 := ScheduleGroup{Index: 1, Enabled: true, Start: tm0800, End: tm1200, WorkMode: workModeSelfUse, MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 10, FdPwrW: 0}
+	g4 := func() ScheduleGroup { g := g1; g.Index = 4; return g }
+	g4held := func() ScheduleGroup { g := g4(); g.ExportLimitW = pi(5000); return g }
+	mk := func(gs ...ScheduleGroup) Schedule { return Schedule{Enabled: true, Groups: gs} }
+
+	cases := []struct {
+		name      string
+		old, next Schedule
+		sent      []scheduleGroupReq
+		want      string
+	}{
+		{
+			name: "export limit set", old: mk(g4()), next: mk(g4()),
+			sent: []scheduleGroupReq{{Index: 4, ExportLimitW: pi(5000)}},
+			want: "G4 export limit none → 5000 W",
+		},
+		{
+			name: "export limit cleared", old: mk(g4held()), next: mk(g4held()),
+			sent: []scheduleGroupReq{{Index: 4, ExportLimitW: pi(exportLimitNone)}},
+			want: "G4 export limit 5000 W → none",
+		},
+		{
+			name: "absent export limit keeps the held one", old: mk(g4held()), next: mk(g4held()),
+			want: "",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := scheduleChangeSummary(c.old, c.next, c.sent); got != c.want {
+				t.Fatalf("summary %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestPutScheduleAuditDescribesChange: the audit row of a schedule save
+// names what the save changed, not just the registers it wrote.
+func TestPutScheduleAuditDescribesChange(t *testing.T) {
+	h := newHarness(t)
+	t0 := testBase.Add(-time.Hour)
+	block := make([]uint16, 80)
+	block[0], block[1], block[2], block[3] = 1, 0x0800, 0x0C00, 1 // G1 on, 08:00–12:00, self-use
+	block[4], block[5], block[6] = 0x640A, 10, 0                  // max 100 : min 10, target 10 %, 0 W
+	h.st.RecordRegisters(t0, regModeEnAddr, []uint16{1})
+	h.st.RecordRegisters(t0, regSlotTableAddr, block)
+	h.st.Flush()
+	if st, _ := h.st.QueryState(); len(st.Schedule) != 8 {
+		t.Fatal("baseline: the store holds no schedule table")
+	}
+	body := scheduleWith(
+		scheduleGroup{Index: 1, Enabled: true, Start: tm0800, End: tm1200, WorkMode: workModeSelfUse, MaxSocPct: 100, MinSocOnGridPct: 7, FdSocPct: 10, FdPwrW: 0},
+		scheduleGroup{Index: 2, Enabled: false, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse})
+	rr := h.do(t, httpPut, "/api/v1/schedule", RoleStandard, body)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PUT /schedule: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
+	rr = h.do(t, httpGet, "/api/v1/audit", RoleExpert, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /audit: got %d, want 200", rr.Code)
+	}
+	var ab struct {
+		Items []auditEntryBody `json:"items"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &ab); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	if len(ab.Items) == 0 {
+		t.Fatal("audit: no entries")
+	}
+	if want := "schedule push: G1 min SoC 10% → 7%"; ab.Items[0].Summary != want {
+		t.Fatalf("audit summary: got %q, want %q", ab.Items[0].Summary, want)
+	}
+}
+
+// TestPutScheduleAuditNoBaseline: with no schedule table in the store
+// there is nothing to diff against; the row keeps the register-level
+// summary.
+func TestPutScheduleAuditNoBaseline(t *testing.T) {
+	h := newHarness(t)
+	body := scheduleWith(
+		scheduleGroup{Index: 1, Enabled: true, Start: tm0800, End: tm1200, WorkMode: workModeSelfUse, MaxSocPct: 100, MinSocOnGridPct: 7, FdSocPct: 10, FdPwrW: 0},
+		scheduleGroup{Index: 2, Enabled: false, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse})
+	rr := h.do(t, httpPut, "/api/v1/schedule", RoleStandard, body)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PUT /schedule: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
+	rr = h.do(t, httpGet, "/api/v1/audit", RoleExpert, nil)
+	var ab struct {
+		Items []auditEntryBody `json:"items"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &ab); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	if len(ab.Items) == 0 {
+		t.Fatal("audit: no entries")
+	}
+	if want := "schedule push (48000 enabled, 48010 x80)"; ab.Items[0].Summary != want {
+		t.Fatalf("audit summary: got %q, want %q", ab.Items[0].Summary, want)
+	}
+}
+
 // TestWriteBudgetAlerts (F2): a write refused by the hourly budget is
 // also a system alert (notified), naming the setting and the caller —
 // an automation that flips a setting too often is otherwise only a 429

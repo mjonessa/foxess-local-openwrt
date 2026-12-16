@@ -48,6 +48,9 @@ const (
 	jsonFieldWorkMode = "work_mode"
 	testTime1101      = "11:01"
 	testTime1359      = "13:59"
+	tm0600            = "06:00"
+	tm0800            = "08:00"
+	tm1800            = "18:00"
 	pathConfigTokens  = "/api/v1/config/tokens" //nolint:gosec // G101: a URL path, not a credential.
 	pathForwardMode   = "/api/v1/forward-mode"
 	pathMaintenance   = "/api/v1/maintenance"
