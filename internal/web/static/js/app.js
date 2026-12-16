@@ -346,13 +346,18 @@ function cmdOf(elt) {
 // jsonBody builds the typed command body for a json-marked request
 // (no eval — static hx-vals JSON is parsed by htmx itself; form
 // fields arrive as strings and are coerced per the body spec).
+// the schedule body most recently sent: the PUT read-back omits the
+// writable-but-unechoed export_limit_w, so the success handler takes it
+// from here (see the /schedule branch of the response listener).
+let lastSchedReq = null;
+
 function jsonBody(ctx) {
   const el = ctx.sourceElement;
   if (el?.hasAttribute("hx-vals")) return ctx.vals ?? null; // static JSON
   const f = el?.matches("form") ? el : el?.closest("form");
   if (!f) return null;
   const cmd = cmdOf(el);
-  if (cmd === "schedule") return scheduleBody(f);
+  if (cmd === "schedule") return (lastSchedReq = scheduleBody(f));
   const spec = BODY_SPECS[cmd];
   if (!spec) return null;
   const vals = ctx.request.body;
@@ -546,7 +551,21 @@ document.body.addEventListener("htmx:after:request", (e) => {
     S.state.meter_compensation_w = body.w;
     toast(tr("meter compensation confirmed: {w} W", { w: body.w }));
   } else if (path === API + "/schedule" && body) {
-    S.state.schedule = body;
+    // The read-back omits the GET-only group fields (default, import/export
+    // limits, pv): replacing state with it degrades the re-render — a lost
+    // default flag demotes the all-day group to a window card and drops the
+    // "otherwise" legend. Merge per group instead; export_limit_w is
+    // writable but unechoed, so take it from what the request carried.
+    const prev = new Map((S.state.schedule?.groups ?? []).map((g) => [g.index, g]));
+    S.state.schedule = {
+      ...body,
+      groups: body.groups.map((g) => {
+        const sent = lastSchedReq?.groups?.find((x) => x.index === g.index);
+        const merged = { ...prev.get(g.index), ...g };
+        if (sent && sent.export_limit_w != null) merged.export_limit_w = sent.export_limit_w;
+        return merged;
+      }),
+    };
     toast(tr("schedule confirmed (read-back)"));
   } else if (path === API + "/forward-mode" && body) {
     S.forwardMode = body;
