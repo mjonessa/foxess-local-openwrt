@@ -22,6 +22,12 @@ version; anything else bumps the patch version.
 
 ### Added
 
+- The release preflight (`make prerelease` / `make final`) runs a
+  Greptile review of everything since the last final release tag: any
+  finding blocks the release (`GREPTILE_SKIP=1` ships anyway). An
+  unreachable Greptile — CLI missing, not signed in, no network —
+  warns and lets the release continue.
+
 - Clock keeping leads the drift. While the inverter's clock keeps
   drifting the same way, each correction sets it further the other way
   (half the tolerance, then three quarters, and so on, up to the
