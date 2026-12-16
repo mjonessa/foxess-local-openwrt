@@ -75,6 +75,17 @@ version; anything else bumps the patch version.
 - The Clock keeping panel's Save and "Back to the default" buttons in
   Setup did nothing: their clicks never reached the handler. The
   tolerance can now be changed.
+- Saving the schedule changed the page until the next reload: the
+  confirmation read-back omits the read-only fields the page renders
+  from (which group is the all-day default, each window's import and
+  export limit), so the default group's card vanished and its group
+  showed up as an ordinary window. The read-back is now merged into the
+  stored schedule instead of replacing it, and the page stays whole
+  after a save.
+- The Activity page kept showing the list it fetched before a command
+  ran: the row a save or any other command wrote only appeared after a
+  full page reload. The list is now refetched when a command has
+  completed since the last visit.
 
 ## [v0.7.4] - 2026-12-13
 
