@@ -65,15 +65,45 @@ version; anything else bumps the patch version.
 
 ### Fixed
 
-- A correct clock could still be corrected during a repeated daylight-saving hour, and the run of corrections restarted the wrong way, when the sub-second estimate resolved the ambiguous wall time to the wrong occurrence, an hour off: an estimate that disagrees with the reading by a minute or more is now rejected in favour of the reading.
-- A clock correction whose every retry met a busy poll still consumed the hour between automatic writes, leaving the inverter drifted for an hour: nothing reached the wire, so the gap is no longer consumed and the next tick tries again.
-- POST /clock/set behind a poll read failed with a command-in-flight error instead of waiting for the slot: the handler now rebuilds the wall time from a fresh now and retries until the gateway is free.
-- A clock correction whose echo was lost could still have reached the inverter: the landing check then measured the new setting against the previous write's aim and reported a landing error that never happened. A failed correction now clears the pending aim and the landing paired with it.
-- A clock a whole minute out could be corrected inside its tolerance during a repeated daylight-saving hour: the sub-second estimate sometimes resolves the ambiguous wall time to the wrong occurrence, an hour off, and only the in-step verdict checked it against the reading. The reading is now checked against every use of the estimate.
-- The Clock keeping check hid how a clock correction landed: it compared the planned landing time with the later echo that stamped the event, so a normal round trip never showed the measurement. A landing is now kept against its own write, and always reported.
-- A clock correction planned across a daylight-saving change wrote the wrong wall time — an hour off — when the lead crossed the change: the target is now added to the wall time at the landing, not to the instant.
-- With a 60 s tolerance, a whole-second reading exactly a minute off could trip a correction while the sub-second estimate still had the clock inside the tolerance: every correction now waits until the clock is certainly past it, drift readings included.
-- A clock write sent while the gateway was mid-poll was queued behind the poll and landed seconds late — outside the tolerance it was aimed within, and held there for the hour between automatic writes: the gateway now refuses a clock write behind a poll, and the syncer re-aims and retries on a free slot.
+- A correct clock could still be corrected during a repeated
+  daylight-saving hour, and the run of corrections restarted the wrong
+  way, when the sub-second estimate resolved the ambiguous wall time to
+  the wrong occurrence, an hour off: an estimate that disagrees with the
+  reading by a minute or more is now rejected in favour of the reading.
+- A clock correction whose every retry met a busy poll still consumed
+  the hour between automatic writes, leaving the inverter drifted for an
+  hour: nothing reached the wire, so the gap is no longer consumed and
+  the next tick tries again.
+- POST /clock/set behind a poll read failed with a command-in-flight
+  error instead of waiting for the slot: the handler now rebuilds the
+  wall time from a fresh now and retries until the gateway is free.
+- A clock correction whose echo was lost could still have reached the
+  inverter: the landing check then measured the new setting against the
+  previous write's aim and reported a landing error that never happened.
+  A failed correction now clears the pending aim and the landing paired
+  with it.
+- A clock a whole minute out could be corrected inside its tolerance
+  during a repeated daylight-saving hour: the sub-second estimate
+  sometimes resolves the ambiguous wall time to the wrong occurrence, an
+  hour off, and only the in-step verdict checked it against the reading.
+  The reading is now checked against every use of the estimate.
+- The Clock keeping check hid how a clock correction landed: it compared
+  the planned landing time with the later echo that stamped the event,
+  so a normal round trip never showed the measurement. A landing is now
+  kept against its own write, and always reported.
+- A clock correction planned across a daylight-saving change wrote the
+  wrong wall time — an hour off — when the lead crossed the change: the
+  target is now added to the wall time at the landing, not to the
+  instant.
+- With a 60 s tolerance, a whole-second reading exactly a minute off
+  could trip a correction while the sub-second estimate still had the
+  clock inside the tolerance: every correction now waits until the clock
+  is certainly past it, drift readings included.
+- A clock write sent while the gateway was mid-poll was queued behind
+  the poll and landed seconds late — outside the tolerance it was aimed
+  within, and held there for the hour between automatic writes: the
+  gateway now refuses a clock write behind a poll, and the syncer
+  re-aims and retries on a free slot.
 - An installer deleting a firmware file the moment it was saved could
   get a spurious "still downloading" conflict: the store counted the
   download as running until just after it announced the save. The end
