@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"foxesslocal/internal/gateway"
@@ -157,53 +158,66 @@ func TestClockSetEndpoint(t *testing.T) {
 // handler waits, rebuilds the wall time from a fresh now, and retries
 // until the slot is free.
 func TestClockSetWaitsForAFreeSlot(t *testing.T) {
-	h := newHarness(t)
-	h.srv.manualClockRetryGap = time.Second
-	withSettings(t, h)
-	wantStatus(t, h.do(t, httpPut, pathSettings, RoleInstaller, map[string]any{settings.KeySiteTimeZone: testZone}), http.StatusOK)
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		h.srv.manualClockRetryGap = time.Second
+		withSettings(t, h)
+		wantStatus(t, h.do(t, httpPut, pathSettings, RoleInstaller, map[string]any{settings.KeySiteTimeZone: testZone}), http.StatusOK)
 
-	// Hold the gateway slot with an unacked clock write.
-	h.inv.setAutoAck(false)
-	wall := siteclock.Wall(melbourne(t), h.clk.get())
-	params := map[gateway.Param]int{
-		gateway.ParamYear: wall[0], gateway.ParamMonth: wall[1], gateway.ParamDay: wall[2],
-		gateway.ParamHour: wall[3], gateway.ParamMinute: wall[4], gateway.ParamSecond: wall[5],
-	}
-	if _, err := h.gw.Submit(context.Background(), gateway.Command{Kind: gateway.KindClock, Params: params}); err != nil {
-		t.Fatalf("holder: %v", err)
-	}
+		// Hold the gateway slot with an unacked clock write.
+		h.inv.setAutoAck(false)
+		wall := siteclock.Wall(melbourne(t), h.clk.get())
+		params := map[gateway.Param]int{
+			gateway.ParamYear: wall[0], gateway.ParamMonth: wall[1], gateway.ParamDay: wall[2],
+			gateway.ParamHour: wall[3], gateway.ParamMinute: wall[4], gateway.ParamSecond: wall[5],
+		}
+		if _, err := h.gw.Submit(context.Background(), gateway.Command{Kind: gateway.KindClock, Params: params}); err != nil {
+			t.Fatalf("holder: %v", err)
+		}
 
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- h.do(t, httpPost, pathClockSet, RoleInstaller, nil) }()
+		// The request carries a cancellable context so the wait select
+		// in the handler is fully inside the bubble.
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		req := httptest.NewRequest(httpPost, "http://api.test"+pathClockSet, nil)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(headerAuth, "Bearer "+h.tokens[RoleInstaller])
+		req = req.WithContext(ctx)
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			rr := httptest.NewRecorder()
+			h.h.ServeHTTP(rr, req)
+			done <- rr
+		}()
+		// The first attempt is refused: the handler is now parked on
+		// its retry timer, so the slot may be freed.
+		synctest.Wait()
 
-	// The first attempt is refused. Free the slot, and move the clock
-	// on: the retry must carry the newer wall time, not the stale one.
-	time.Sleep(100 * time.Millisecond)
-	h.inv.setAutoAck(true)
-	h.clk.advance(2 * time.Second)
-	h.inv.ackCh <- []byte{0x01, 0x10, 0x9C, 0x40, 0x00, 0x06}
+		h.inv.setAutoAck(true)
+		h.clk.advance(2 * time.Second)
+		h.inv.ackCh <- []byte{0x01, 0x10, 0x9C, 0x40, 0x00, 0x06}
+		synctest.Wait() // the held write completed: the slot is free
 
-	var rr *httptest.ResponseRecorder
-	select {
-	case rr = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the clock set never completed")
-	}
-	wantStatus(t, rr, http.StatusOK)
+		time.Sleep(h.srv.manualClockRetryGap) // the retry timer fires
+		synctest.Wait()
 
-	// The written frame is the last one: the wall time at the newer now.
-	want := rtcAt(h.clk.get().In(melbourne(t)))
-	var got []int
-	for _, fr := range h.inv.injected() {
-		p := fr.Payload
-		if len(p) >= 19 && p[1] == 0x10 && p[2] == 0x9c && p[3] == 0x40 {
-			got = nil
-			for i := range 6 {
-				got = append(got, int(p[7+2*i])<<8|int(p[8+2*i]))
+		rr := <-done
+		wantStatus(t, rr, http.StatusOK)
+
+		// The written frame is the last one: the wall time at the newer now.
+		want := rtcAt(h.clk.get().In(melbourne(t)))
+		var got []int
+		for _, fr := range h.inv.injected() {
+			p := fr.Payload
+			if len(p) >= 19 && p[1] == 0x10 && p[2] == 0x9c && p[3] == 0x40 {
+				got = nil
+				for i := range 6 {
+					got = append(got, int(p[7+2*i])<<8|int(p[8+2*i]))
+				}
 			}
 		}
-	}
-	if got == nil || [6]int(got) != want {
-		t.Fatalf("written %v, want %v", got, want)
-	}
+		if got == nil || [6]int(got) != want {
+			t.Fatalf("written %v, want %v", got, want)
+		}
+	})
 }
