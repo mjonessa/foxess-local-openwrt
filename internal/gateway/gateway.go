@@ -221,8 +221,10 @@ func (g *Gateway) HasFlow() bool {
 // Submit validates the command (errors never reach the wire) and either
 // starts it on the active flow or queues it: no flow → queued with TTL; a
 // command already in flight → ErrInFlight, except behind a poll read,
-// where an operator command queues (it starts when the read completes).
-// A poll (OriginPoll) never queues: no flow → ErrNoFlow, anything in
+// where an operator command queues (it starts when the read completes) —
+// a clock value is refused like any other clash instead: it is only
+// worth sending now, so its sender re-aims and retries rather than land
+// it late. A poll (OriginPoll) never queues: no flow → ErrNoFlow, anything in
 // flight → ErrInFlight. It returns the command id.
 func (g *Gateway) Submit(ctx context.Context, c Command) (string, error) {
 	if err := g.admit(ctx, c); err != nil {
@@ -254,7 +256,7 @@ func (g *Gateway) Submit(ctx context.Context, c Command) (string, error) {
 		return id, nil
 	}
 	if g.rt != nil {
-		if g.rt.cmd.Origin == OriginPoll {
+		if g.rt.cmd.Origin == OriginPoll && c.Kind != KindClock {
 			g.queued = append(g.queued, rt)
 			return id, nil
 		}

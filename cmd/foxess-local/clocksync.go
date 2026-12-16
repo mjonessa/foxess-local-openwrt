@@ -112,6 +112,11 @@ func (h *handle) setClock(ctx context.Context, wall [6]int) error {
 	}
 	id, err := h.gw.Submit(ctx, gateway.Command{Kind: gateway.KindClock, Origin: clockOrigin, Params: params})
 	if err != nil {
+		if errors.Is(err, gateway.ErrInFlight) {
+			// the slot is held (a poll read in flight): the wall time
+			// is stale by now — let the syncer re-aim and retry.
+			return fmt.Errorf("%w: %w", siteclock.ErrSlotBusy, err)
+		}
 		return err
 	}
 	wctx, cancel := context.WithTimeout(ctx, clockWait)

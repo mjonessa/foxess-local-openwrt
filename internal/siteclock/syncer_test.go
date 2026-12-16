@@ -183,6 +183,49 @@ func TestSyncerTolerance(t *testing.T) {
 	}
 }
 
+// TestSyncerToleranceAtTheWholeSecond (Greptile, 2026-12-16): the
+// judgement's drift bound is a whole minute, but the tolerance is
+// settable to 60 s (site.clock_tolerance_s, 2–60): a clock 59.6 s
+// behind reads
+// as 60 s off on whole seconds — a drift verdict, which must still wait
+// until the clock is certainly past the tolerance, like every other
+// correction (D-036: a lead near the tolerance cannot trip one from
+// the wrong side).
+func TestSyncerToleranceAtTheWholeSecond(t *testing.T) {
+	now := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	f := &fakeSite{synced: true, online: true}
+	f.zone, _ = Zone("Australia/Melbourne")
+	s := f.syncer(func() time.Time { return now })
+	tol := 60 * time.Second
+	s.Tolerance = func() time.Duration { return tol }
+
+	// Whole seconds read 60 s behind; the estimate says 59.6 s — inside.
+	f.show(now, -59600*time.Millisecond)
+	s.Estimate = func() (ClockEstimate, bool) {
+		return ClockEstimate{At: now, Offset: -59600 * time.Millisecond, Lo: -59700 * time.Millisecond, Hi: -59500 * time.Millisecond}, true
+	}
+	s.Tick(context.Background())
+	if len(f.writes) != 0 {
+		t.Fatalf("59.6 s behind, tolerance 60 s: wrote %v", f.writes)
+	}
+
+	// Without the estimate, whole seconds alone decide: the reading at
+	// the tolerance does not correct; a second past it does.
+	s.Estimate = nil
+	now = now.Add(time.Minute)
+	f.show(now, -59600*time.Millisecond)
+	s.Tick(context.Background())
+	if len(f.writes) != 0 {
+		t.Fatalf("whole seconds at the tolerance: wrote %v", f.writes)
+	}
+	now = now.Add(time.Minute)
+	f.show(now, -61200*time.Millisecond)
+	s.Tick(context.Background())
+	if len(f.writes) != 1 {
+		t.Fatalf("61.2 s behind, tolerance 60 s: writes %v", f.writes)
+	}
+}
+
 // TestSyncerSaysWhy (owner, 2026-12-04: "insufficient logging"): a
 // sandbox that hid the host's NTP state held every correction without a
 // word in the journal or Activity. A hold names its reason, is logged

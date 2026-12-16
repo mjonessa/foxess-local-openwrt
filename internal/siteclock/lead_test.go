@@ -3,6 +3,7 @@ package siteclock
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -285,5 +286,76 @@ func TestSyncerWholeSecondsCertain(t *testing.T) {
 	s.Tick(context.Background())
 	if len(m.writes) != 1 {
 		t.Fatalf("−31.6 s: writes %v", m.writes)
+	}
+}
+
+// TestAimAcrossDaylightSaving (Greptile, 2026-12-16): the written value
+// is the wall time at the landing plus the target, added as wall time.
+// Shifting the instant by the target instead uses the zone offset at
+// the wrong side of a daylight-saving change: Melbourne fell back from
+// 03:00 AEDT to 02:00 AEST at 2027-04-04, and a 4 s negative lead
+// aimed to land just after the change wrote 02:59:57 — an hour behind
+// its aim — instead of 01:59:57.
+func TestAimAcrossDaylightSaving(t *testing.T) {
+	zone, err := Zone("Australia/Melbourne")
+	if err != nil {
+		t.Fatal(err)
+	}
+	switchAt := time.Date(2027, 4, 3, 16, 0, 0, 0, time.UTC) // 03:00 AEDT → 02:00 AEST
+	now := switchAt.Add(-200 * time.Millisecond)
+	target, oneWay := -4*time.Second, 20*time.Millisecond
+
+	send, land, wall := aim(zone, now, target, oneWay)
+
+	// The timing is unchanged: the earliest landing is now + aimSlack +
+	// oneWay + target = 15:59:56.070, so the target second is 15:59:57
+	// and the write lands at 16:00:01, sent oneWay earlier.
+	if want := switchAt.Add(time.Second); !land.Equal(want) {
+		t.Errorf("land %v, want %v", land, want)
+	}
+	if want := switchAt.Add(time.Second - oneWay); !send.Equal(want) {
+		t.Errorf("send %v, want %v", send, want)
+	}
+	// At the landing the site reads 02:00:01 AEST; the clock is to show
+	// 4 s behind it: 01:59:57 — not the instant shifted by the target
+	// (02:59:57 on the old offset).
+	if want := [6]int{2027, 4, 4, 1, 59, 57}; wall != want {
+		t.Errorf("wall %v, want %v", wall, want)
+	}
+}
+
+// TestSyncerRetriesABusySlot (Greptile, 2026-12-16): the gateway holds
+// one slot; a clock write refused because a poll read holds it is stale
+// by now — sending it anyway would land it seconds late, outside the
+// tolerance it was aimed within. The syncer re-aims from a fresh now
+// and retries until the slot is free.
+func TestSyncerRetriesABusySlot(t *testing.T) {
+	m := &inverterSim{oneWay: 20 * time.Millisecond}
+	m.zone, _ = Zone("Australia/Melbourne")
+	m.now = time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	m.setAt, m.base = m.now.Add(-2*time.Hour), 31*time.Second
+	s := m.syncer(5 * time.Second)
+	var attempts int
+	var walls [][6]int
+	inner := s.Set
+	s.Set = func(ctx context.Context, w [6]int) error {
+		attempts++
+		walls = append(walls, w)
+		if attempts <= 2 {
+			return fmt.Errorf("submit: %w", ErrSlotBusy)
+		}
+		return inner(ctx, w)
+	}
+	s.Tick(context.Background())
+	if attempts != 3 {
+		t.Fatalf("attempts %d, want 3: two refusals, then the write", attempts)
+	}
+	if len(m.writes) != 1 {
+		t.Fatalf("writes %v, want the third attempt to land", m.writes)
+	}
+	// re-aimed, not resent: the retry waits moved the clock, so each
+	// attempt aimed at a later second
+	if walls[0] == walls[1] || walls[1] == walls[2] {
+		t.Errorf("the retries reused a stale aim: %v", walls)
 	}
 }

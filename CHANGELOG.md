@@ -41,6 +41,9 @@ version; anything else bumps the patch version.
 
 ### Fixed
 
+- A clock correction planned across a daylight-saving change wrote the wrong wall time — an hour off — when the lead crossed the change: the target is now added to the wall time at the landing, not to the instant.
+- With a 60 s tolerance, a whole-second reading exactly a minute off could trip a correction while the sub-second estimate still had the clock inside the tolerance: every correction now waits until the clock is certainly past it, drift readings included.
+- A clock write sent while the gateway was mid-poll was queued behind the poll and landed seconds late — outside the tolerance it was aimed within, and held there for the hour between automatic writes: the gateway now refuses a clock write behind a poll, and the syncer re-aims and retries on a free slot.
 - An installer deleting a firmware file the moment it was saved could
   get a spurious "still downloading" conflict: the store counted the
   download as running until just after it announced the save. The end

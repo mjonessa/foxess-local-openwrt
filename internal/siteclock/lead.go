@@ -86,7 +86,15 @@ func aim(zone *time.Location, now time.Time, target, oneWay time.Duration) (send
 		shown = shown.Add(time.Second)
 	}
 	land = shown.Add(-target)
-	return land.Add(-oneWay), land, Wall(zone, shown)
+	// The written value is the wall time at the landing plus the target,
+	// added as wall time; the landing keeps its sub-second part, which
+	// cancels against the target, so the value written is a whole second.
+	// Shifting the instant by the target instead would take the zone
+	// offset at the wrong side of a daylight-saving change (an hour off
+	// across it).
+	wl := land.In(zone)
+	naive := time.Date(wl.Year(), wl.Month(), wl.Day(), wl.Hour(), wl.Minute(), wl.Second(), wl.Nanosecond(), time.UTC)
+	return land.Add(-oneWay), land, Wall(time.UTC, naive.Add(target))
 }
 
 // sleep waits d (Syncer.Sleep, else a timer); false when ctx ended.

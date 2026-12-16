@@ -2,6 +2,7 @@ package siteclock
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -15,6 +16,11 @@ const (
 	SyncEvery = time.Minute
 	// minGap: at most one automatic write per hour.
 	minGap = time.Hour
+	// A clock write refused because the gateway's slot is busy (a poll
+	// read in flight) is re-aimed and retried this many times, this far
+	// apart: the poller reads every 5 s, so the waits cover an exchange.
+	busyRetries    = 2
+	busyRetryDelay = 2500 * time.Millisecond
 	// DefaultTolerance: a smaller difference is left alone (owner,
 	// 2026-12-04: the cloud set the clock to the second every few hours).
 	DefaultTolerance = 5 * time.Second
@@ -148,19 +154,20 @@ func (s *Syncer) Tick(ctx context.Context) {
 	off := describe(v.Off, zone)
 	switch v.Kind {
 	case InStep:
-		if !s.pastTolerance(v.Off, est, precise) {
-			s.release()
-			return
-		}
 		if precise {
 			v.Off = est.Offset
 			off = describe(v.Off, zone)
 		}
-		v.Kind = Drift // under a minute, but past the tolerance
+		v.Kind = Drift // under a minute, but past the tolerance: judged below
+		fallthrough
+	case Drift, ZoneShift:
+		if s.insideTolerance(v, est, precise) {
+			s.release()
+			return
+		}
 	case Unexplained, Invalid:
 		s.hold(fmt.Sprintf("the inverter's clock is %s: not corrected automatically (set it from Setup if %s is right)", off, zone), "unexplained", false)
 		return
-	case Drift, ZoneShift:
 	}
 	if ok, why := s.HostSync(); !ok {
 		s.hold("the inverter's clock is "+off+": not corrected while this machine's clock is not known to be synchronised ("+why+")", "host: "+why, true)
@@ -178,17 +185,28 @@ func (s *Syncer) Tick(ctx context.Context) {
 	s.write(ctx, zone, v, off, oneWay)
 }
 
-// pastTolerance: a difference under a minute is corrected once the
-// clock is certainly past the tolerance (a lead near the tolerance
-// reads as past it half the time on whole seconds): by the estimate's
-// bounds when there is one, else on the whole-second reading, which is
-// within a second of the truth.
+// pastTolerance: a correction waits until the clock is certainly past
+// the tolerance (a lead near the tolerance reads as past it half the
+// time on whole seconds): by the estimate's bounds when there is one,
+// else on the whole-second reading, which is within a second of the
+// truth. It gates every verdict — including a drift reading at the
+// whole-minute bound, which a tolerance of up to 60 s can hold inside.
 func (s *Syncer) pastTolerance(off time.Duration, e ClockEstimate, precise bool) bool {
 	tol := s.tolerance()
 	if precise {
 		return e.Lo >= tol || e.Hi <= -tol
 	}
 	return off.Abs() >= tol+time.Second
+}
+
+// insideTolerance reports whether a drift verdict is still held inside
+// the tolerance: a correction waits until the clock is certainly past
+// it (D-036) — a lead near the tolerance reads past on whole seconds
+// about half the time, and the whole-minute drift bound can sit inside
+// a tolerance of up to 60 s. A missed daylight-saving change is never
+// inside any tolerance.
+func (s *Syncer) insideTolerance(v Verdict, e ClockEstimate, precise bool) bool {
+	return v.Kind == Drift && !s.pastTolerance(v.Off, e, precise)
 }
 
 // started marks when the syncer first judged the clock.
@@ -216,9 +234,26 @@ func (s *Syncer) write(ctx context.Context, zone *time.Location, v Verdict, off 
 		lead = lead.next(v.Off)
 	}
 	target := -time.Duration(lead.Dir) * LeadFor(lead.Streak, s.tolerance())
-	send, land, wall := aim(zone, s.Clock(), target, oneWay)
-	if !s.sleep(ctx, send.Sub(s.Clock())) {
-		return
+	var err error
+	var wall [6]int
+	var land time.Time
+	for attempt := 0; ; attempt++ {
+		send, l, w := aim(zone, s.Clock(), target, oneWay)
+		if !s.sleep(ctx, send.Sub(s.Clock())) {
+			return
+		}
+		err = s.Set(ctx, w)
+		wall, land = w, l
+		// The gateway holds one slot: a write refused because a poll
+		// read holds it (ErrSlotBusy, through the wiring) is stale by
+		// now — sending it would land it late, outside the tolerance
+		// it was aimed within. Re-aim from a fresh now and retry.
+		if !errors.Is(err, ErrSlotBusy) || attempt >= busyRetries {
+			break
+		}
+		if !s.sleep(ctx, busyRetryDelay) {
+			return // the context ended: no event, as for the aim sleep
+		}
 	}
 	set := wallText(wall)
 	if target != 0 {
@@ -226,7 +261,7 @@ func (s *Syncer) write(ctx context.Context, zone *time.Location, v Verdict, off 
 	}
 	now := s.Clock()
 	e := Event{At: now, Kind: EventCorrected, Summary: fmt.Sprintf("the inverter's clock was %s (%s); set to %s", off, why, set)}
-	if err := s.Set(ctx, wall); err != nil {
+	if err != nil {
 		e.Kind, e.Err = EventFailed, err.Error()
 		e.Summary = fmt.Sprintf("the inverter's clock is %s (%s); setting it to %s failed: %v", off, why, set, err)
 		s.logger().Warn("clock: correction failed", "summary", e.Summary)
