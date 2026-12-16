@@ -278,6 +278,13 @@ func (s *Syncer) write(ctx context.Context, zone *time.Location, v Verdict, off 
 		e.Kind, e.Err = EventFailed, err.Error()
 		e.Summary = fmt.Sprintf("the inverter's clock is %s (%s); setting it to %s failed: %v", off, why, set, err)
 		s.logger().Warn("clock: correction failed", "summary", e.Summary)
+		// The write may have reached the inverter even though its echo
+		// did not come back: the readings since would then describe the
+		// new setting, and the old aim would measure them as a landing
+		// error. Nothing is paired until a write lands.
+		s.mu.Lock()
+		s.aimed, s.status.Landing = nil, nil
+		s.mu.Unlock()
 	} else {
 		s.logger().Info("clock: corrected", "summary", e.Summary)
 		s.keepLead(lead)

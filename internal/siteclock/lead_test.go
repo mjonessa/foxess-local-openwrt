@@ -265,6 +265,56 @@ func TestSyncerMeasuresLanding(t *testing.T) {
 	}
 }
 
+// TestSyncerFailedWriteClearsTheAim (Greptile P2, 2026-12-16): a failed
+// correction may still have reached the inverter - its echo was lost,
+// not necessarily the write. The readings since would then describe the
+// new setting, and the old aim would measure them as a landing error.
+// The pending aim and the paired landing are cleared whenever a write
+// may have reached the inverter.
+func TestSyncerFailedWriteClearsTheAim(t *testing.T) {
+	m := &inverterSim{rate: 0, oneWay: 50 * time.Millisecond, readRT: 40 * time.Millisecond}
+	m.zone, _ = Zone("Australia/Melbourne")
+	m.now = time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	m.setAt, m.base = m.now.Add(-2*time.Hour), 8*time.Second
+
+	s := m.syncer(5 * time.Second)
+	// No estimate yet: the first correction lands with its aim pending,
+	// unmeasured.
+	s.Estimate = func() (ClockEstimate, bool) { return ClockEstimate{}, false }
+
+	s.Tick(context.Background())
+	if len(m.writes) != 1 {
+		t.Fatalf("writes %v, want one", m.writes)
+	}
+
+	// An hour later the clock is off again, and this write's echo is
+	// lost - but the write may have reached the inverter.
+	m.now = m.now.Add(time.Hour)
+	m.base = 8 * time.Second
+	m.failSet = errors.New("the echo was lost")
+	s.Tick(context.Background())
+	if k := s.Status().Last.Kind; k != EventFailed {
+		t.Fatalf("last event %v, want failed", k)
+	}
+
+	// The readings now describe the new setting: 30 s out, far from the
+	// old aim. A precise estimate must not pair them with it.
+	m.now = m.now.Add(time.Minute)
+	m.base = 30 * time.Second
+	s.Estimate = func() (ClockEstimate, bool) {
+		return ClockEstimate{
+			At: m.now, Offset: 30 * time.Second,
+			Lo: 30*time.Second - 10*time.Millisecond, Hi: 30*time.Second + 10*time.Millisecond,
+			DriftPerDay: 0, DriftKnown: true, Used: 12, Considered: 12, RoundTrip: 40 * time.Millisecond,
+		}, true
+	}
+	s.Tick(context.Background())
+
+	if l := s.Status().Landing; l != nil {
+		t.Errorf("the old aim measured the new setting as a landing: %+v", *l)
+	}
+}
+
 // TestSyncerLandingBelongsToLastWrite (Greptile, 2026-12-16): a new
 // write invalidates the previous write landing measurement, so Status
 // never pairs an old landing with a newer last write — the Clock
