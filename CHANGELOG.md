@@ -41,6 +41,7 @@ version; anything else bumps the patch version.
 
 ### Fixed
 
+- A correct clock could still be corrected during a repeated daylight-saving hour, and the run of corrections restarted the wrong way, when the sub-second estimate resolved the ambiguous wall time to the wrong occurrence, an hour off: an estimate that disagrees with the reading by a minute or more is now rejected in favour of the reading.
 - A clock correction whose every retry met a busy poll still consumed the hour between automatic writes, leaving the inverter drifted for an hour: nothing reached the wire, so the gap is no longer consumed and the next tick tries again.
 - POST /clock/set behind a poll read failed with a command-in-flight error instead of waiting for the slot: the handler now rebuilds the wall time from a fresh now and retries until the gateway is free.
 - The Clock keeping check hid how a clock correction landed: it compared the planned landing time with the later echo that stamped the event, so a normal round trip never showed the measurement. A landing is now kept against its own write, and always reported.

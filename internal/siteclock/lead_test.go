@@ -392,6 +392,50 @@ func TestSyncerRetriesABusySlot(t *testing.T) {
 	}
 }
 
+// TestSyncerRejectsADisagreeingEstimate (Greptile, 2026-12-16): across a
+// repeated daylight-saving hour the estimate can resolve the ambiguous
+// wall time to the wrong occurrence, an hour off from a correct clock.
+// An estimate disagreeing with the reading by a minute or more is
+// rejected: the reading is judged alone, and nothing is written.
+func TestSyncerRejectsADisagreeingEstimate(t *testing.T) {
+	m := &inverterSim{oneWay: 20 * time.Millisecond}
+	m.zone, _ = Zone("Australia/Melbourne")
+	m.now = time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	m.setAt = m.now.Add(-2 * time.Hour)
+	s := m.syncer(5 * time.Second)
+
+	s.Estimate = func() (ClockEstimate, bool) {
+		return ClockEstimate{
+			At: m.now, Offset: -time.Hour,
+			Lo: -time.Hour - 10*time.Millisecond, Hi: -time.Hour + 10*time.Millisecond,
+			DriftPerDay: m.rate, DriftKnown: true, Used: 12, Considered: 12,
+			RoundTrip: 80 * time.Millisecond,
+		}, true
+	}
+	s.Tick(context.Background())
+	if len(m.writes) != 0 {
+		t.Fatalf("the correct clock was corrected: %v", m.writes)
+	}
+	if st := s.Status(); st.Last != nil {
+		t.Errorf("a correction was recorded: %+v", *st.Last)
+	}
+
+	// An estimate that agrees with the reading is still trusted: 8 s
+	// behind is past the tolerance, and the correction goes out.
+	s.Estimate = func() (ClockEstimate, bool) {
+		return ClockEstimate{
+			At: m.now, Offset: -8 * time.Second,
+			Lo: -8*time.Second - 10*time.Millisecond, Hi: -8*time.Second + 10*time.Millisecond,
+			DriftPerDay: m.rate, DriftKnown: true, Used: 12, Considered: 12,
+			RoundTrip: 80 * time.Millisecond,
+		}, true
+	}
+	s.Tick(context.Background())
+	if len(m.writes) == 0 {
+		t.Error("an agreeing estimate past the tolerance was not corrected")
+	}
+}
+
 // TestSyncerBusyDoesNotConsumeTheHour (Greptile, 2026-12-16): when every
 // attempt meets a busy poll, nothing reached the wire, so the hourly
 // gap is not consumed: the next tick tries again — a settings round can

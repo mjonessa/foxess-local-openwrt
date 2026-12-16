@@ -24,6 +24,11 @@ const (
 	// DefaultTolerance: a smaller difference is left alone (owner,
 	// 2026-12-04: the cloud set the clock to the second every few hours).
 	DefaultTolerance = 5 * time.Second
+	// estimateAgreement: an estimate further from the reading than this
+	// is rejected in its favour — across a repeated daylight-saving
+	// hour the bounds can resolve the wall time to the wrong
+	// occurrence, an hour off (Greptile, 2026-12-16).
+	estimateAgreement = time.Minute
 )
 
 // Syncer keeps the inverter's clock to the site's time (owner,
@@ -157,8 +162,7 @@ func (s *Syncer) Tick(ctx context.Context) {
 	switch v.Kind {
 	case InStep:
 		if precise {
-			v.Off = est.Offset
-			off = describe(v.Off, zone)
+			off, precise = refineStep(&v, off, est, zone)
 		}
 		v.Kind = Drift // under a minute, but past the tolerance: judged below
 		fallthrough
@@ -385,6 +389,20 @@ func (s *Syncer) release() {
 	if was != "" {
 		s.logger().Info("clock: corrections resume", "was", was)
 	}
+}
+
+// refineStep refines an in-step difference with the sub-second
+// estimate, unless the estimate disagrees with the reading by a
+// minute or more: across a repeated daylight-saving hour the bounds
+// can resolve the wall time to the wrong occurrence, an hour off, and
+// then the reading is judged alone. It returns the offset's
+// description and whether the estimate may still be used below.
+func refineStep(v *Verdict, off string, est ClockEstimate, zone *time.Location) (string, bool) {
+	if (est.Offset - v.Off).Abs() >= estimateAgreement {
+		return off, false
+	}
+	v.Off = est.Offset
+	return describe(v.Off, zone), true
 }
 
 // describe renders an offset against the site zone: "3 min ahead of
