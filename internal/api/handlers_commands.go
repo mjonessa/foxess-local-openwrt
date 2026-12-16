@@ -146,6 +146,9 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 	// it wrote: diff against the table the store knew before the write
 	summary := "schedule push (48000 enabled, 48010 x80)"
 	if held, _, err := s.storedSchedule(); err == nil && len(held.Groups) > 0 {
+		// the table alone omits the window export limits: the diff needs
+		// them from the parameter block, or every held limit reads "none"
+		s.groupParams(held.Groups)
 		if d := scheduleChangeSummary(held, readBack, req.Groups); d != "" {
 			summary = "schedule push: " + d
 		}

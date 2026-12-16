@@ -706,6 +706,61 @@ func TestPutScheduleAuditDescribesChange(t *testing.T) {
 	}
 }
 
+// TestPutScheduleAuditExportLimitDiff: the diff baseline carries the
+// window export limits the parameter block holds, so a changed limit
+// reads "5000 W → 10000 W" and a cleared one reads "5000 W → none" —
+// not against a phantom "none".
+func TestPutScheduleAuditExportLimitDiff(t *testing.T) {
+	seedBaseline := func(t *testing.T, h *harness) {
+		t.Helper()
+		t0 := testBase.Add(-time.Hour)
+		block := make([]uint16, 80)
+		block[0], block[1], block[2], block[3] = 1, 0x0800, 0x0C00, 1 // G1 on, 08:00–12:00, self-use
+		block[4], block[5], block[6] = 0x640A, 10, 0                  // max 100 : min 10, target 10 %, 0 W
+		h.st.RecordRegisters(t0, regModeEnAddr, []uint16{1})
+		h.st.RecordRegisters(t0, regSlotTableAddr, block)
+		h.st.RecordRegisters(t0, groupParamBase+gpExportHi, []uint16{0, 5000}) // G1 export limit 5000 W
+		h.st.Flush()
+	}
+	limitOf := func(t *testing.T, h *harness, exp *int) string {
+		t.Helper()
+		body := scheduleWith(
+			scheduleGroup{Index: 1, Enabled: true, Start: tm0800, End: tm1200, WorkMode: workModeSelfUse, MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 10, FdPwrW: 0, ExportLimitW: exp},
+			scheduleGroup{Index: 2, Enabled: false, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse})
+		rr := h.do(t, httpPut, "/api/v1/schedule", RoleStandard, body)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("PUT /schedule: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+		}
+		rr = h.do(t, httpGet, "/api/v1/audit", RoleExpert, nil)
+		var ab struct {
+			Items []auditEntryBody `json:"items"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &ab); err != nil {
+			t.Fatalf("body: %v", err)
+		}
+		if len(ab.Items) == 0 {
+			t.Fatal("audit: no entries")
+		}
+		return ab.Items[0].Summary
+	}
+	intPtr := func(v int) *int { return &v }
+
+	t.Run("changed limit names both ends", func(t *testing.T) {
+		h := newHarness(t)
+		seedBaseline(t, h)
+		if got, want := limitOf(t, h, intPtr(10000)), "schedule push: G1 export limit 5000 W → 10000 W"; got != want {
+			t.Fatalf("audit summary: got %q, want %q", got, want)
+		}
+	})
+	t.Run("cleared limit says none", func(t *testing.T) {
+		h := newHarness(t)
+		seedBaseline(t, h)
+		if got, want := limitOf(t, h, intPtr(exportLimitNone)), "schedule push: G1 export limit 5000 W → none"; got != want {
+			t.Fatalf("audit summary: got %q, want %q", got, want)
+		}
+	})
+}
+
 // TestPutScheduleAuditNoBaseline: with no schedule table in the store
 // there is nothing to diff against; the row keeps the register-level
 // summary.

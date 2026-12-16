@@ -154,6 +154,22 @@ func TestGreptileGateWarnsOnUnparseableOutput(t *testing.T) {
 	}
 }
 
+// TestGreptileGateWarnsOnEmptyOutput: the CLI exits 0 without printing
+// anything (a server hiccup): jq succeeds on an empty file with an empty
+// verdict, which must be treated as an operational failure — a warning,
+// not a block.
+func TestGreptileGateWarnsOnEmptyOutput(t *testing.T) {
+	requireJQ(t)
+	fx := newGateFixture(t, "", 0)
+	out, err := fx.run(t, "", "v0.7.4")
+	if err != nil {
+		t.Errorf("empty output must not block the release: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "warning") {
+		t.Errorf("expected a warning:\n%s", out)
+	}
+}
+
 // gitRepo is a throwaway repo with one commit, optionally tagged.
 func gitRepo(t *testing.T, tags ...string) string {
 	t.Helper()

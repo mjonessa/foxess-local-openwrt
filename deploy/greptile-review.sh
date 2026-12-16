@@ -83,6 +83,11 @@ verdict="$(jq -r '
 	end' "$json" 2>/dev/null)" ||
 	skip "could not parse the review JSON — releasing without it"
 
+# jq succeeds on an empty file with an empty verdict: the CLI printed
+# nothing, which is an operational failure, not a findings count
+[ -n "$verdict" ] ||
+	skip "the review returned no verdict (empty output) — releasing without it"
+
 case "$verdict" in
 operational:*) skip "the review did not complete (${verdict#operational:}) — releasing without it" ;;
 esac
