@@ -99,7 +99,9 @@ type Status struct {
 	Since time.Time
 	// Lead is the run of drift corrections the same way (LeadFor).
 	Lead Lead
-	// Landing is where the last measured write landed (nil: none yet).
+	// Landing is where the last write landed, once measured; a newer
+	// write clears it, so it never pairs with an older Last (nil: none
+	// yet).
 	Landing *Landing
 }
 
@@ -270,6 +272,9 @@ func (s *Syncer) write(ctx context.Context, zone *time.Location, v Verdict, off 
 		s.keepLead(lead)
 		s.mu.Lock()
 		s.aimed = &Landing{At: land, Aimed: target}
+		// The new write invalidates the last measurement: Status pairs a
+		// landing with its own write, or with none.
+		s.status.Landing = nil
 		s.mu.Unlock()
 	}
 	s.mu.Lock()

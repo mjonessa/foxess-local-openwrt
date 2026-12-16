@@ -265,6 +265,38 @@ func TestSyncerMeasuresLanding(t *testing.T) {
 	}
 }
 
+// TestSyncerLandingBelongsToLastWrite (Greptile, 2026-12-16): a new
+// write invalidates the previous write landing measurement, so Status
+// never pairs an old landing with a newer last write — the Clock
+// keeping check reports a landing against the write it measures.
+func TestSyncerLandingBelongsToLastWrite(t *testing.T) {
+	m := &inverterSim{rate: 3 * time.Second, oneWay: 50 * time.Millisecond, readRT: 40 * time.Millisecond}
+	m.zone, _ = Zone("Australia/Melbourne")
+	m.now = time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	m.setAt, m.base = m.now.Add(-2*time.Hour), 6*time.Second
+	s := m.syncer(5 * time.Second)
+	m.run(s, 3*time.Hour)
+	if s.Status().Landing == nil {
+		t.Fatal("no landing measured for the first write")
+	}
+	// The clock drifts past the tolerance again: a second write begins.
+	m.base += 6 * time.Second
+	s.Tick(context.Background())
+	if len(m.writes) != 2 {
+		t.Fatalf("writes %v, want two", m.writes)
+	}
+	if st := s.Status(); st.Last == nil || st.Last.Kind != EventCorrected {
+		t.Fatalf("last event %+v", st.Last)
+	} else if st.Landing != nil {
+		t.Errorf("a landing from the first write survived the second: %+v", st.Landing)
+	}
+	// Once the readings are in, the second write landing is measured.
+	m.run(s, 30*time.Minute)
+	if s.Status().Landing == nil {
+		t.Error("no landing measured for the second write")
+	}
+}
+
 // TestSyncerWholeSecondsCertain: without an estimate (the reads failed
 // since the write), a whole-second reading is a second either way of
 // the truth, so it trips a correction only a second past the tolerance:

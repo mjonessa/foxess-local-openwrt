@@ -41,7 +41,7 @@ func clockKeepingCheck(st siteclock.Status) Check {
 		c.Fix = "It is tried again within the hour. If it keeps failing, see Activity (source clock-sync) and the journal (`journalctl -u foxess-local`)."
 	case st.Last != nil:
 		c.Detail = "last corrected at " + st.Last.At.UTC().Format(clockKeepingStamp) + ": " + st.Last.Summary
-		if l := st.Landing; l != nil && !l.At.Before(st.Last.At) {
+		if l := st.Landing; l != nil {
 			c.Detail += "; it landed " + landingText(l.Landed-l.Aimed) + " its aim"
 		}
 	default:
