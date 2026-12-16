@@ -40,7 +40,10 @@ version; anything else bumps the patch version.
   Greptile review of everything since the last final release tag: any
   finding blocks the release (`GREPTILE_SKIP=1` ships anyway). An
   unreachable Greptile — CLI missing, not signed in, no network —
-  warns and lets the release continue.
+  warns and lets the release continue. A completed verdict is cached
+  for that exact range and commit: preflight replays it instead of
+  spending credits on the same diff again; `GREPTILE_FORCE=1`
+  re-reviews, and an operational failure is never cached.
 
 - Clock keeping leads the drift. While the inverter's clock keeps
   drifting the same way, each correction sets it further the other way

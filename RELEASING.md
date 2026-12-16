@@ -50,7 +50,11 @@ only accept binaries signed by the key built into them.
    connected to the Greptile org, and `jq` on the release machine. Any
    finding blocks the release (`GREPTILE_SKIP=1` ships anyway); an
    unreachable Greptile — missing CLI, no login, no network — warns and
-   lets the release continue.
+   lets the release continue. A completed verdict is cached for that
+   exact range and commit (`.cache/greptile-review.json`): preflight
+   replays it instead of spending credits on the same diff again;
+   `GREPTILE_FORCE=1` re-reviews, and an operational failure is never
+   cached.
 
 ## Each release
 

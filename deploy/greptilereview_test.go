@@ -21,9 +21,14 @@ func requireJQ(t *testing.T) {
 // gateFixture is a fake greptile on PATH: it records its arguments and
 // prints body as the CLI's --json would, exiting stubExit.
 type gateFixture struct {
-	dir  string
-	args []string
+	dir   string
+	args  []string
+	calls int // CLI invocations so far: the stub appends one line per run
 }
+
+// cachePath is where the fixture points GREPTILE_CACHE_FILE: shared
+// across the fixture's runs, outside any repository under test.
+func (g *gateFixture) cachePath() string { return filepath.Join(g.dir, "cache.json") }
 
 func newGateFixture(t *testing.T, body string, stubExit int) *gateFixture {
 	t.Helper()
@@ -34,6 +39,7 @@ func newGateFixture(t *testing.T, body string, stubExit int) *gateFixture {
 	}
 	stub := "#!/bin/sh\n" +
 		"printf '%s\\n' \"$@\" > \"$STUB_ARGS\"\n" +
+		"echo call >> \"$STUB_CALLS\"\n" +
 		"cat \"$STUB_BODY\"\n" +
 		"exit " + strconv.Itoa(stubExit) + "\n"
 	write(t, filepath.Join(bin, "greptile"), stub)
@@ -58,6 +64,8 @@ func (g *gateFixture) run(t *testing.T, dir string, args ...string) (string, err
 		"PATH="+filepath.Join(g.dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"STUB_ARGS="+filepath.Join(g.dir, "args"),
 		"STUB_BODY="+filepath.Join(g.dir, "body.json"),
+		"STUB_CALLS="+filepath.Join(g.dir, "calls"),
+		"GREPTILE_CACHE_FILE="+g.cachePath(),
 	)
 	if dir != "" {
 		cmd.Dir = dir
@@ -66,6 +74,10 @@ func (g *gateFixture) run(t *testing.T, dir string, args ...string) (string, err
 	g.args = nil
 	if raw, rerr := os.ReadFile(filepath.Join(g.dir, "args")); rerr == nil {
 		g.args = strings.Fields(string(raw))
+	}
+	g.calls = 0
+	if raw, rerr := os.ReadFile(filepath.Join(g.dir, "calls")); rerr == nil {
+		g.calls = len(strings.Fields(string(raw)))
 	}
 	return string(out), err
 }
@@ -189,5 +201,123 @@ func TestGreptileGateSkipsWithoutATag(t *testing.T) {
 	}
 	if !strings.Contains(out, "no previous final tag") {
 		t.Errorf("expected the skip notice:\n%s", out)
+	}
+}
+
+// TestGreptileGateCacheSkipsAReviewedRange: the verdict for an exact
+// range and commit is recorded, and the next preflight replays it
+// instead of spending credits on the same diff again.
+func TestGreptileGateCacheSkipsAReviewedRange(t *testing.T) {
+	requireJQ(t)
+	fx := newGateFixture(t, cleanReview, 0)
+	repo := gitRepo(t, "v1.0.0")
+	if _, err := fx.run(t, repo, "v1.0.0"); err != nil {
+		t.Fatalf("a clean review must not block: %v", err)
+	}
+	out, err := fx.run(t, repo, "v1.0.0")
+	if err != nil {
+		t.Errorf("the cached clean review must not block: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "already") || !strings.Contains(out, "skipping") {
+		t.Errorf("output lacks the cached-skip line:\n%s", out)
+	}
+	if fx.calls != 1 {
+		t.Errorf("the cached range must not reach the CLI: %d calls", fx.calls)
+	}
+}
+
+func TestGreptileGateCacheReplaysFindings(t *testing.T) {
+	requireJQ(t)
+	body := `{"id":"rev-cached","status":"COMPLETED","result":{"confidenceScore":4,"findings":[{"severity":"P2","filePath":"internal/x.go","lineStart":9,"title":"Cached thing"}]}}`
+	fx := newGateFixture(t, body, 0)
+	repo := gitRepo(t, "v1.0.0")
+	if _, err := fx.run(t, repo, "v1.0.0"); err == nil {
+		t.Fatal("findings must block (exit 1)")
+	}
+	out, err := fx.run(t, repo, "v1.0.0")
+	if err == nil {
+		t.Errorf("the cached findings must still block:\n%s", out)
+	}
+	for _, want := range []string{"found 1", "internal/x.go:9", "Cached thing", "confidence: 4/5", "review get rev-cached"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("replay lacks %q:\n%s", want, out)
+		}
+	}
+	if fx.calls != 1 {
+		t.Errorf("the cached range must not reach the CLI: %d calls", fx.calls)
+	}
+}
+
+func TestGreptileGateCacheMissesOnANewCommit(t *testing.T) {
+	requireJQ(t)
+	fx := newGateFixture(t, cleanReview, 0)
+	repo := gitRepo(t, "v1.0.0")
+	if _, err := fx.run(t, repo, "v1.0.0"); err != nil {
+		t.Fatalf("a clean review must not block: %v", err)
+	}
+	write(t, filepath.Join(repo, "f"), "y\n")
+	git := exec.Command("git", "-C", repo, "commit", "-qm", "second", "f") //nolint:gosec // G204: the test's own arguments
+	git.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+	if out, err := git.CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v\n%s", err, out)
+	}
+	out, err := fx.run(t, repo, "v1.0.0")
+	if err != nil {
+		t.Fatalf("a clean review must not block: %v\n%s", err, out)
+	}
+	if fx.calls != 2 {
+		t.Errorf("a new commit must re-review, not replay the cache: %d calls", fx.calls)
+	}
+	if !strings.Contains(out, "reviewing") {
+		t.Errorf("expected a fresh review:\n%s", out)
+	}
+}
+
+func TestGreptileGateOperationalFailureIsNotCached(t *testing.T) {
+	requireJQ(t)
+	fx := newGateFixture(t, "", 2) // the CLI fails
+	repo := gitRepo(t, "v1.0.0")
+	if _, err := fx.run(t, repo, "v1.0.0"); err != nil {
+		t.Fatalf("an operational failure must not block: %v", err)
+	}
+	if _, err := os.Stat(fx.cachePath()); !os.IsNotExist(err) {
+		t.Errorf("an operational failure must leave no cached verdict: %v", err)
+	}
+}
+
+func TestGreptileGateForceRerunsACachedRange(t *testing.T) {
+	requireJQ(t)
+	fx := newGateFixture(t, cleanReview, 0)
+	repo := gitRepo(t, "v1.0.0")
+	if _, err := fx.run(t, repo, "v1.0.0"); err != nil {
+		t.Fatalf("a clean review must not block: %v", err)
+	}
+	t.Setenv("GREPTILE_FORCE", "1")
+	out, err := fx.run(t, repo, "v1.0.0")
+	if err != nil {
+		t.Fatalf("a clean review must not block: %v\n%s", err, out)
+	}
+	if fx.calls != 2 {
+		t.Errorf("GREPTILE_FORCE must re-review: %d calls", fx.calls)
+	}
+	if !strings.Contains(out, "reviewing") {
+		t.Errorf("expected a fresh review:\n%s", out)
+	}
+}
+
+func TestGreptileGateCorruptCacheIsAMiss(t *testing.T) {
+	requireJQ(t)
+	fx := newGateFixture(t, cleanReview, 0)
+	repo := gitRepo(t, "v1.0.0")
+	if _, err := fx.run(t, repo, "v1.0.0"); err != nil {
+		t.Fatalf("a clean review must not block: %v", err)
+	}
+	write(t, fx.cachePath(), "{not json")
+	out, err := fx.run(t, repo, "v1.0.0")
+	if err != nil {
+		t.Fatalf("a corrupt cache must not break the gate: %v\n%s", err, out)
+	}
+	if fx.calls != 2 {
+		t.Errorf("a corrupt cache must re-review: %d calls", fx.calls)
 	}
 }
