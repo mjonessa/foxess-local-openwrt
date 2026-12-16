@@ -281,7 +281,11 @@ func (s *Syncer) write(ctx context.Context, zone *time.Location, v Verdict, off 
 		// The write may have reached the inverter even though its echo
 		// did not come back: the readings since would then describe the
 		// new setting, and the old aim would measure them as a landing
-		// error. Nothing is paired until a write lands.
+		// error. Nothing is paired until a write lands. Every failure
+		// clears - the syncer cannot tell which refusals reached the
+		// wire, a lost measurement self-heals at the next write, and a
+		// stale aim reports a false landing. The busy return above is
+		// kept: there nothing was sent.
 		s.mu.Lock()
 		s.aimed, s.status.Landing = nil, nil
 		s.mu.Unlock()

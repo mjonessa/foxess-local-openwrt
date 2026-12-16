@@ -315,6 +315,48 @@ func TestSyncerFailedWriteClearsTheAim(t *testing.T) {
 	}
 }
 
+// TestSyncerBusyExhaustionKeepsTheAim: a correction that met a busy
+// poll on every attempt sent nothing - the previous write's pending
+// aim stays valid and still measures its landing. The failure-path
+// clear must not reach this return.
+func TestSyncerBusyExhaustionKeepsTheAim(t *testing.T) {
+	m := &inverterSim{rate: 0, oneWay: 50 * time.Millisecond, readRT: 40 * time.Millisecond}
+	m.zone, _ = Zone("Australia/Melbourne")
+	m.now = time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	m.setAt, m.base = m.now.Add(-2*time.Hour), 8*time.Second
+
+	s := m.syncer(5 * time.Second)
+	s.Estimate = func() (ClockEstimate, bool) { return ClockEstimate{}, false }
+
+	s.Tick(context.Background()) // the first correction lands, aim pending
+	if len(m.writes) != 1 {
+		t.Fatalf("writes %v, want one", m.writes)
+	}
+
+	// The next correction meets a busy poll on every attempt: nothing
+	// reaches the wire.
+	m.now = m.now.Add(time.Hour)
+	m.base = 8 * time.Second
+	m.failSet = ErrSlotBusy
+	s.Tick(context.Background())
+
+	// The readings are still the old write's world: its aim must still
+	// measure its landing.
+	m.now = m.now.Add(time.Minute)
+	s.Estimate = func() (ClockEstimate, bool) {
+		return ClockEstimate{
+			At: m.now, Offset: 8 * time.Second,
+			Lo: 8*time.Second - 10*time.Millisecond, Hi: 8*time.Second + 10*time.Millisecond,
+			DriftPerDay: 0, DriftKnown: true, Used: 12, Considered: 12, RoundTrip: 40 * time.Millisecond,
+		}, true
+	}
+	s.Tick(context.Background())
+
+	if s.Status().Landing == nil {
+		t.Fatal("the busy attempts cost the previous write its landing measurement")
+	}
+}
+
 // TestSyncerLandingBelongsToLastWrite (Greptile, 2026-12-16): a new
 // write invalidates the previous write landing measurement, so Status
 // never pairs an old landing with a newer last write — the Clock
