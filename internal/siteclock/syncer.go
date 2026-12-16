@@ -148,6 +148,7 @@ func (s *Syncer) Tick(ctx context.Context) {
 	s.started(now)
 	s.loadLead()
 	est, precise := s.estimate(now)
+	v, precise := judgeReading(zone, ok, rtc, at, now, est, precise)
 	if precise {
 		s.measureLanding(est)
 	}
@@ -157,12 +158,11 @@ func (s *Syncer) Tick(ctx context.Context) {
 	if _, fresh := InverterNow(rtc, at, now); !fresh {
 		return
 	}
-	v := Judge(zone, rtc, at, now)
 	off := describe(v.Off, zone)
 	switch v.Kind {
 	case InStep:
 		if precise {
-			off, precise = refineStep(&v, off, est, zone)
+			off = refineStep(&v, est, zone)
 		}
 		v.Kind = Drift // under a minute, but past the tolerance: judged below
 		fallthrough
@@ -402,18 +402,34 @@ func (s *Syncer) release() {
 	}
 }
 
-// refineStep refines an in-step difference with the sub-second
-// estimate, unless the estimate disagrees with the reading by a
-// minute or more: across a repeated daylight-saving hour the bounds
-// can resolve the wall time to the wrong occurrence, an hour off, and
-// then the reading is judged alone. It returns the offset's
-// description and whether the estimate may still be used below.
-func refineStep(v *Verdict, off string, est ClockEstimate, zone *time.Location) (string, bool) {
-	if (est.Offset - v.Off).Abs() >= estimateAgreement {
-		return off, false
+// judgeReading judges the newest reading and decides whether the
+// sub-second estimate may be trusted against it. Across a repeated
+// daylight-saving hour the estimate's bounds can resolve the
+// ambiguous wall time to the wrong occurrence, an hour off: an
+// estimate disagreeing with the reading by a minute or more is
+// rejected, and the reading is judged alone - at the landing, the
+// tolerance gate and the refinement alike. Without a zone or a
+// reading there is nothing to judge: the zero verdict comes back and
+// the guards in Tick act.
+func judgeReading(zone *time.Location, ok bool, rtc [6]int, at, now time.Time, est ClockEstimate, precise bool) (Verdict, bool) {
+	if zone == nil || !ok {
+		return Verdict{}, precise
 	}
+	v := Judge(zone, rtc, at, now)
+	if precise && (est.Offset-v.Off).Abs() >= estimateAgreement {
+		precise = false
+	}
+	return v, precise
+}
+
+// refineStep refines an in-step difference with the sub-second
+// estimate. judgeReading has already checked that the estimate agrees
+// with the reading: across a repeated daylight-saving hour the bounds
+// can resolve the wall time to the wrong occurrence, an hour off, and
+// such an estimate never reaches here - the reading is judged alone.
+func refineStep(v *Verdict, est ClockEstimate, zone *time.Location) string {
 	v.Off = est.Offset
-	return describe(v.Off, zone), true
+	return describe(v.Off, zone)
 }
 
 // describe renders an offset against the site zone: "3 min ahead of

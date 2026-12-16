@@ -528,6 +528,70 @@ func TestSyncerRejectsADisagreeingEstimate(t *testing.T) {
 	}
 }
 
+// TestSyncerAWrongHourEstimateCannotForceACorrection (Greptile P2,
+// 2026-12-16): the agreement check used to run only on the in-step
+// path - a drift reading went straight to the tolerance gate, which
+// trusted the estimate's bounds. Across a repeated daylight-saving
+// hour those bounds can resolve the wall time to the wrong occurrence,
+// an hour off: with a 60 s tolerance, a clock a whole minute out read
+// as certainly past the tolerance and was corrected inside it.
+func TestSyncerAWrongHourEstimateCannotForceACorrection(t *testing.T) {
+	m := &inverterSim{oneWay: 20 * time.Millisecond}
+	m.zone, _ = Zone("Australia/Melbourne")
+	m.now = time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	m.setAt = m.now.Add(-2 * time.Hour)
+	m.base = 60 * time.Second // a whole minute out: Drift, not InStep
+	s := m.syncer(60 * time.Second)
+
+	s.Estimate = func() (ClockEstimate, bool) {
+		return ClockEstimate{
+			At: m.now, Offset: 60*time.Second - time.Hour,
+			Lo:          60*time.Second - time.Hour - 10*time.Millisecond,
+			Hi:          60*time.Second - time.Hour + 10*time.Millisecond,
+			DriftPerDay: m.rate, DriftKnown: true, Used: 12, Considered: 12,
+			RoundTrip: 80 * time.Millisecond,
+		}, true
+	}
+	s.Tick(context.Background())
+	if len(m.writes) != 0 {
+		t.Fatalf("the clock was corrected inside its tolerance: %v", m.writes)
+	}
+}
+
+// TestSyncerDisagreeingEstimateDoesNotMeasureALanding: the same
+// wrong-hour estimate must not measure the pending aim either - the
+// landing would report an error an hour wide.
+func TestSyncerDisagreeingEstimateDoesNotMeasureALanding(t *testing.T) {
+	m := &inverterSim{rate: 0, oneWay: 50 * time.Millisecond, readRT: 40 * time.Millisecond}
+	m.zone, _ = Zone("Australia/Melbourne")
+	m.now = time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	m.setAt, m.base = m.now.Add(-2*time.Hour), 8*time.Second
+
+	s := m.syncer(5 * time.Second)
+	s.Estimate = func() (ClockEstimate, bool) { return ClockEstimate{}, false }
+
+	s.Tick(context.Background()) // the first correction lands, aim pending
+	if len(m.writes) != 1 {
+		t.Fatalf("writes %v, want one", m.writes)
+	}
+
+	m.now = m.now.Add(time.Minute)
+	s.Estimate = func() (ClockEstimate, bool) {
+		return ClockEstimate{
+			At: m.now, Offset: 8*time.Second - time.Hour,
+			Lo:          8*time.Second - time.Hour - 10*time.Millisecond,
+			Hi:          8*time.Second - time.Hour + 10*time.Millisecond,
+			DriftPerDay: 0, DriftKnown: true, Used: 12, Considered: 12,
+			RoundTrip: 40 * time.Millisecond,
+		}, true
+	}
+	s.Tick(context.Background())
+
+	if l := s.Status().Landing; l != nil {
+		t.Errorf("a disagreeing estimate measured a landing: %+v", *l)
+	}
+}
+
 // TestSyncerBusyDoesNotConsumeTheHour (Greptile, 2026-12-16): when every
 // attempt meets a busy poll, nothing reached the wire, so the hourly
 // gap is not consumed: the next tick tries again — a settings round can
