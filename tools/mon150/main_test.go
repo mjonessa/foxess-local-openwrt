@@ -13,12 +13,14 @@ import (
 // TestSlotTableAfterCutoff: the +8 register captures decoded (profile §5:
 // the action after a force window's cut-off SoC) is named in the group row
 // and not flagged as a reserved surprise; a value we cannot name still is.
+// +9's observed constant 2 (profile §5) is tolerated; other +9 values are
+// still flagged.
 func TestSlotTableAfterCutoff(t *testing.T) {
 	vals := make([]uint16, 80)
-	// group 1 enabled, force discharge, +8 = 3 (self-use)
-	vals[0], vals[3], vals[8] = 1, 7, 3
-	// group 2 enabled, +8 = 5 (a value we cannot name)
-	vals[10], vals[13], vals[18] = 1, 7, 5
+	// group 1 enabled, force discharge, +8 = 3 (self-use), +9 = 2 (constant)
+	vals[0], vals[3], vals[8], vals[9] = 1, 7, 3, 2
+	// group 2 enabled, +8 = 5 (unnameable), +9 = 7 (not the constant)
+	vals[10], vals[13], vals[18], vals[19] = 1, 7, 5, 7
 	p := make([]byte, 7+160)
 	p[0], p[1], p[6] = 0x01, 0x10, 160
 	p[2], p[3], p[4], p[5] = 0xBB, 0x8A, 0x00, 80 // 48010 x80
@@ -34,6 +36,12 @@ func TestSlotTableAfterCutoff(t *testing.T) {
 	}
 	if strings.Contains(out, "r8=3") {
 		t.Errorf("a decoded +8 must not be flagged as a reserved surprise:\n%s", out)
+	}
+	if strings.Contains(out, "r9=2") {
+		t.Errorf("the observed +9 constant must not be flagged as a reserved surprise:\n%s", out)
+	}
+	if !strings.Contains(out, "r19=7") {
+		t.Errorf("a non-constant +9 must stay flagged:\n%s", out)
 	}
 }
 

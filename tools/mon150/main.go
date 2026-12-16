@@ -599,8 +599,8 @@ func pushDiff(addr int, p []byte, cnt int) {
 // official Time Period Table (FoxESS Modbus spec V1.02 Table 3-11: per group
 // en, start, end, workmode, maxsoc:minsoc, fdsoc, fdpwr, res, res, res),
 // names the +8 register captures decoded (the action after a force window's
-// cut-off SoC, profile §5) and flags any other non-zero value in the
-// reserved tail registers.
+// cut-off SoC, profile §5), tolerates +9's observed constant, and flags
+// any other non-zero value in the reserved tail registers.
 func printSlotTable(addr int, p []byte, cnt int) {
 	fmt.Printf("       %s\n", slotTable(addr, p, cnt))
 }
@@ -637,6 +637,11 @@ func slotTable(addr int, p []byte, cnt int) string {
 		// +8 holds the decoded after-cutoff action: the group row names it,
 		// only a value we cannot name stays a surprise here
 		if i%10 == 8 && (r(i) == 1 || r(i) == 3) {
+			continue
+		}
+		// +9 carries the observed constant 2 (profile §5, 2026-11-18);
+		// anything else there is a surprise
+		if i%10 == 9 && r(i) == 2 {
 			continue
 		}
 		extra.WriteString(fmt.Sprintf(" r%d=%d(0x%04X)", i, r(i), r(i)))
