@@ -44,9 +44,11 @@ func TestScheduleClearedDisabledSlot(t *testing.T) {
 	}
 }
 
-// TestScheduleEnabledSlotBounds: an enabled slot's SoC fields are 10..100
-// and its fd power 0..10500 W (the installer schema's
-// k121__segmented_time_mode ranges, dump 2026-11-16).
+// TestScheduleEnabledSlotBounds: an enabled slot's max SoC and fd SoC
+// are 10..100 and its fd power 0..10500 W (the installer schema's
+// k121__segmented_time_mode ranges, dump 2026-11-16). Min SoC on grid
+// is 0..100: the inverter judges a value below the schema's 10 and its
+// refusal is reported (owner, 2026-12-16).
 func TestScheduleEnabledSlotBounds(t *testing.T) {
 	gw, _ := newTestGW(t, &vclock{now: fixedNow()})
 	cur := currentSet()
@@ -57,8 +59,10 @@ func TestScheduleEnabledSlotBounds(t *testing.T) {
 	}{
 		{sMaxSoc, 9, false},
 		{sMaxSoc, 10, true},
-		{sMinSoc, 9, false},
-		{sMinSoc, 10, true},
+		{sMinSoc, -1, false},
+		{sMinSoc, 0, true},
+		{sMinSoc, 9, true},
+		{sMinSoc, 101, false},
 		{sFdSoc, 9, false},
 		{sFdSoc, 10, true},
 		{sFdPwr, 10501, false},

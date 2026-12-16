@@ -460,7 +460,9 @@ const CODE_TEXT = {
   command_in_flight: () => tr("a command is already in flight — wait for it to complete"),
   conflict: () => tr("conflict — the state no longer matches; the list was refreshed"),
   inverter_offline: () => tr("the inverter is offline — the command was not sent"),
-  command_failed: (p) => tr("no read-back from the inverter (applied: {applied})", { applied: p.applied == null ? tr("unknown") : p.applied }),
+  command_failed: (p) => p.inverter_exception != null
+    ? refusedText(p)
+    : tr("no read-back from the inverter (applied: {applied})", { applied: p.applied == null ? tr("unknown") : p.applied }),
   internal: () => tr("internal server error"),
   update_not_possible: (p) => tr("this installation cannot update itself:") + " " + (p.detail ?? ""),
   update_not_available: () => tr("already on the latest release"),
@@ -474,6 +476,29 @@ const CODE_TEXT = {
   override_held: () => tr("another token holds the schedule override"),
   checks_failing: () => tr("a plausibility check is failing for this setting — the register map looks wrong, so writes are blocked"),
 };
+
+// Modbus exception names (the codes an inverter answers a write with).
+const MODBUS_EXCEPTION = {
+  1: tr("illegal function"),
+  2: tr("illegal data address"),
+  3: tr("illegal data value"),
+  4: tr("device failure"),
+  6: tr("device busy"),
+};
+
+// refusedText: the inverter answered a write with a Modbus exception —
+// say so, which one, and whether earlier writes of the command (a
+// schedule save is several) had already landed.
+function refusedText(p) {
+  const code = p.inverter_exception;
+  const name = MODBUS_EXCEPTION[code];
+  let s = name
+    ? tr("the inverter refused the change (Modbus exception {code}: {name})", { code, name })
+    : tr("the inverter refused the change (Modbus exception {code})", { code });
+  if (p.applied === "partial") s += " — " + tr("part of it was already written; reload to see what the inverter holds");
+  else s += " — " + tr("nothing was changed");
+  return s;
+}
 
 document.body.addEventListener("htmx:response:error", (e) => {
   const ctx = e.detail.ctx;
@@ -2433,7 +2458,7 @@ function schedDefault(g) {
     <label>${esc(tr("Mode"))}<select name="g${i}-mode">${modes.map((m) => `<option value="${m}" ${m === g.work_mode ? "selected" : ""}>${esc(SCHED_TEXT[m])}</option>`).join("")}</select></label>
     <div class="fields two">
       <label>${esc(tr("Max SoC from grid"))}<span class="unit-in"><input type="number" inputmode="numeric" min="10" max="100" name="g${i}-maxsoc" value="${g.max_soc_pct}"><span>%</span></span></label>
-      <label>${esc(tr("Min SoC on grid"))}<span class="unit-in"><input type="number" inputmode="numeric" min="10" max="100" name="g${i}-minsoc" value="${g.min_soc_on_grid_pct}"><span>%</span></span></label>
+      <label>${esc(tr("Min SoC on grid"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100" name="g${i}-minsoc" value="${g.min_soc_on_grid_pct}"><span>%</span></span></label>
     </div>
   </article>`;
 }
@@ -2467,7 +2492,7 @@ function schedGroup(g, gap) {
       <label>${esc(tr("Mode"))}<select name="g${i}-mode"${dis}>${modes.map((m) => `<option value="${m}" ${m === g.work_mode ? "selected" : ""}>${esc(SCHED_TEXT[m])}</option>`).join("")}</select></label>
       <div class="fields two">
         <label>${esc(tr("Max SoC from grid"))}<span class="unit-in"><input type="number" inputmode="numeric" min="10" max="100" name="g${i}-maxsoc" value="${g.max_soc_pct}"${dis}><span>%</span></span></label>
-        <label>${esc(tr("Min SoC on grid"))}<span class="unit-in"><input type="number" inputmode="numeric" min="10" max="100" name="g${i}-minsoc" value="${g.min_soc_on_grid_pct}"${dis}><span>%</span></span></label>
+        <label>${esc(tr("Min SoC on grid"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100" name="g${i}-minsoc" value="${g.min_soc_on_grid_pct}"${dis}><span>%</span></span></label>
       </div>
       <div class="fields two">
         <label>${esc(tr("Export limit"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100000" step="1" name="g${i}-exp" value="${limited ? g.export_limit_w : ""}" placeholder="${esc(tr("no limit"))}" data-held="${g.export_limit_w ?? ""}"${dis}><span>W</span></span></label>
@@ -2611,7 +2636,7 @@ async function renderAudit() {
     const head = day !== lastDay ? `<li class="day">${esc(day)}</li>` : "";
     lastDay = day;
     const conf = a.confirmed && a.confirmed !== "not-applicable"
-      ? `<span class="chip ${a.confirmed === "yes" ? "ok" : a.confirmed === "no" ? "err" : "warn"}">${esc(a.confirmed === "yes" ? tr("confirmed") : a.confirmed === "no" ? tr("not applied") : tr("unconfirmed"))}</span>` : "";
+      ? `<span class="chip ${a.confirmed === "yes" ? "ok" : a.confirmed === "no" ? "err" : "warn"}">${esc(a.confirmed === "yes" ? tr("confirmed") : a.confirmed === "no" ? tr("not applied") : a.confirmed === "partial" ? tr("partly applied") : tr("unconfirmed"))}</span>` : "";
     // a cloud entry reads as a sentence and the rule that decided it; the
     // technical summary stays below for whoever needs the registers
     const said = describeOp(a.operation);

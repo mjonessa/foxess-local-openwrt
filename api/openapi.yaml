@@ -440,9 +440,11 @@ paths:
       description: |
         Full-table replace (read via `GET /state`). Validation: overlapping
         enabled windows -> `400 schedule_overlap`; `end <= start` ->
-        `400 invalid_value`; an enabled group's SoC fields outside 10..100
-        or `fd_pwr_w` outside 0..10500 -> `400 invalid_value` (the
-        installer's ranges). A disabled group's values are not checked: it
+        `400 invalid_value`; an enabled group's max or fd SoC outside
+        10..100, its min SoC on grid outside 0..100, or `fd_pwr_w` outside
+        0..10500 -> `400 invalid_value` (the installer's ranges; below 10
+        the inverter judges min SoC on grid, and a value it refuses is
+        `502 command_failed` with `inverter_exception`). A disabled group's values are not checked: it
         is written the way the cloud writes an unused group (00:00-00:00,
         self-use, max/min SoC 100/10, fd SoC 10, fd power 0), and the
         read-back shows that. The gateway replicates the device's full read-modify-write
@@ -2942,7 +2944,11 @@ components:
           type: integer
           minimum: 0
           maximum: 100
-          description: Min SoC on grid. 10..100 on an enabled group.
+          description: >-
+            Min SoC on grid. Any 0..100 on an enabled group: the inverter
+            judges the value (the installer schema's floor is 10), and a
+            value it refuses fails the save with command_failed and
+            inverter_exception.
         fd_soc_pct:
           type: integer
           minimum: 0
@@ -3047,8 +3053,11 @@ components:
           description: Human-readable operation (e.g. "work-mode feed-in (41000=1)", "upstream Modbus write dropped (mode telemetry_only)").
         confirmed:
           type: string
-          enum: [yes, no, unknown, not-applicable]
-          description: Whether the inverter confirmed (read-back) an allowed write.
+          enum: [yes, no, partial, unknown, not-applicable]
+          description: >-
+            Whether the inverter confirmed (read-back) an allowed write.
+            partial: it refused one of the command's writes after taking
+            earlier ones (a schedule push is several writes).
         operation:
           $ref: '#/components/schemas/AuditOperation'
         policy:
@@ -3703,5 +3712,15 @@ components:
           description: Present on invalid_value.
         applied:
           type: string
-          enum: [yes, no, unknown]
-          description: Present on command_failed — whether the write landed.
+          enum: [yes, no, partial, unknown]
+          description: >-
+            Present on command_failed — whether the write landed. partial:
+            the inverter refused one of the command's writes after taking
+            earlier ones (a schedule push is several writes; the detail
+            says which was refused).
+        inverter_exception:
+          type: integer
+          description: >-
+            Present on command_failed when the inverter refused a write:
+            its Modbus exception code (2 illegal data address, 3 illegal
+            data value, …). The detail names the refused register block.

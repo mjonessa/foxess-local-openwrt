@@ -194,12 +194,21 @@ func (s *Server) commandOutcome(out workerOut, tk Token, summary string, readBac
 		if detail == "" {
 			detail = "the command expired before the device read back"
 		}
-		return commandResponse{status: http.StatusBadGateway, body: problem{
+		p := problem{
 			Title:   "Command failed",
 			Code:    "command_failed",
 			Applied: confirmedNo,
 			Detail:  detail,
-		}}
+		}
+		if rf := out.res.Refused; rf != nil {
+			// the inverter refused a write: its exception code; a paced
+			// write phase may have landed earlier frames
+			p.InverterException = &rf.Code
+			if rf.Applied > 0 {
+				p.Applied = confirmedPartial
+			}
+		}
+		return commandResponse{status: http.StatusBadGateway, body: p}
 	default:
 		return commandResponse{status: http.StatusGatewayTimeout, body: problem{
 			Title:   "Command failed",
@@ -251,19 +260,27 @@ func (s *Server) commandWorker(ctx context.Context, tk Token, cmd gateway.Comman
 	out.res, out.waitErr = s.gw.Wait(wctx, id)
 	confirmed := confirmedUnknown
 	if out.waitErr == nil {
-		switch out.res.Status {
-		case gateway.StatusAcked:
-			confirmed = confirmedYes
-		case gateway.StatusFailed, gateway.StatusExpired:
-			confirmed = confirmedNo
-		case gateway.StatusQueued, gateway.StatusInFlight:
-			// Queued/InFlight are not Wait results (Wait blocks
-			// until the terminal state).
-			confirmed = confirmedUnknown
-		}
+		confirmed = confirmedOf(out.res)
 	}
 	s.auditCommand(tk, auditSummary(summary, out.res), confirmed)
 	done <- out
+}
+
+// confirmedOf is the audit row's confirmation of a Wait result.
+func confirmedOf(res gateway.Result) string {
+	switch res.Status {
+	case gateway.StatusAcked:
+		return confirmedYes
+	case gateway.StatusFailed, gateway.StatusExpired:
+		if rf := res.Refused; rf != nil && rf.Applied > 0 {
+			return confirmedPartial // refused after earlier writes landed
+		}
+		return confirmedNo
+	case gateway.StatusQueued, gateway.StatusInFlight:
+		// Queued/InFlight are not Wait results (Wait blocks until the
+		// terminal state).
+	}
+	return confirmedUnknown
 }
 
 // auditSummary marks a command the inverter already held: acknowledged
@@ -368,6 +385,7 @@ func (s *Server) auditCommand(tk Token, summary, confirmed string) {
 const (
 	confirmedYes           = "yes"
 	confirmedNo            = "no"
+	confirmedPartial       = "partial"
 	confirmedUnknown       = "unknown"
 	confirmedNotApplicable = "not-applicable"
 )
@@ -535,7 +553,8 @@ func validateSchedule(req scheduleRequest) (map[gateway.Param]int, Schedule, *pr
 }
 
 // validateScheduleGroup validates one group's fields (HH:MM, the
-// work-mode name; for an enabled group the 10..100 SoC fields, the
+// work-mode name; for an enabled group the 10..100 max and fd SoC, the
+// 0..100 min SoC on grid, the
 // 0..10500 power field, end > start) and returns its wire params (keys "<group>_<field>"), the
 // normalized read-back group, and — for an enabled group — the window
 // bounds in minutes (the group index is 1-based, the spec's).
@@ -570,18 +589,8 @@ func validateScheduleGroup(k int, g scheduleGroupReq) (map[gateway.Param]int, Sc
 		out.MaxSocPct, out.MinSocOnGridPct, out.FdSocPct = socMaxPct, slotSocMinPct, slotSocMinPct
 		return params, out, 0, 0, nil
 	}
-	socFields := []struct {
-		field string
-		v     int
-	}{
-		{prefix + ".max_soc_pct", g.MaxSocPct},
-		{prefix + ".min_soc_on_grid_pct", g.MinSocOnGridPct},
-		{prefix + ".fd_soc_pct", g.FdSocPct},
-	}
-	for _, f := range socFields {
-		if f.v < slotSocMinPct || f.v > socMaxPct {
-			return nil, ScheduleGroup{}, 0, 0, badFieldPtr(f.field, "must be in 10..100")
-		}
+	if p := groupSocBounds(prefix, g); p != nil {
+		return nil, ScheduleGroup{}, 0, 0, p
 	}
 	if g.FdPwrW < 0 || g.FdPwrW > slotFdPwrMaxW {
 		return nil, ScheduleGroup{}, 0, 0, badFieldPtr(prefix+".fd_pwr_w", "must be in 0..10500")
@@ -608,6 +617,26 @@ func validateScheduleGroup(k int, g scheduleGroupReq) (map[gateway.Param]int, Sc
 	out.FdSocPct = g.FdSocPct
 	out.FdPwrW = g.FdPwrW
 	return params, out, start, end, nil
+}
+
+// groupSocBounds checks an enabled group's SoC fields: max and fd SoC
+// 10..100 (the installer's range); min SoC on grid 0..100 — the inverter
+// judges a value below the schema's 10, and its refusal is reported
+// (owner, 2026-12-16).
+func groupSocBounds(prefix string, g scheduleGroupReq) *problem {
+	for _, f := range []struct {
+		field  string
+		v, min int
+	}{
+		{prefix + ".max_soc_pct", g.MaxSocPct, slotSocMinPct},
+		{prefix + ".min_soc_on_grid_pct", g.MinSocOnGridPct, 0},
+		{prefix + ".fd_soc_pct", g.FdSocPct, slotSocMinPct},
+	} {
+		if f.v < f.min || f.v > socMaxPct {
+			return badFieldPtr(f.field, fmt.Sprintf("must be in %d..%d", f.min, socMaxPct))
+		}
+	}
+	return nil
 }
 
 // exportParam validates a group's export limit (nil: none asked) into

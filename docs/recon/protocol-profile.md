@@ -403,7 +403,8 @@ carries 0.1 units.
 | 41037 | EPS recover SoC | % | 10–100 (illegal address on fw 1.73) | no |
 | 41038 (unconfirmed) | force charge power | W | 500–20000 W | no |
 | 41200 / 41201 | load / generation limit power | W | 0–65535 W | yes (2026-11-17, fn06) |
-| 48010 groups | max SoC from grid, min SoC on grid, fd SoC | % | 10–100 | yes (enabled groups; 2026-11-16) |
+| 48010 groups | max SoC from grid, fd SoC | % | 10–100 | yes (enabled groups; 2026-11-16) |
+| 48010 groups | min SoC on grid | % | 10–100 | yes, 0–100 (enabled groups; below 10 the inverter judges and a Modbus exception is reported — owner, 2026-12-16; untested on the wire, §8) |
 | 48010 groups | fd power | W | 0–10500 W | yes (2026-11-16) |
 
 The scheduler writes a cleared group in the cloud's unused-group shape
@@ -645,6 +646,11 @@ surface.
       apart after a BMS correction the register did not follow). Compare
       the two over a full charge and a correction with the cloud in the
       loop (what the FoxESS app shows).
+- [ ] A schedule group's min SoC on grid below the installer's 10
+      (§5 48010, packed low byte): does the KH10 take it, refuse it
+      (Modbus exception, which foxess-local reports since 2026-12-16), or
+      take it and hold something else? Write e.g. 5 on one window and read
+      48010 back.
 - [ ] A window's export limit in self-use (§5 57000 r3:r4; D-034): does
       the KH10 hold export to a self-use group's limit (e.g. 0 W at
       midday with the battery full)? Every non-default limit seen on the

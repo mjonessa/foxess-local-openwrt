@@ -22,6 +22,20 @@ version; anything else bumps the patch version.
 
 ### Added
 
+- When the inverter refuses a write, the error says so: the Modbus
+  exception and its meaning, in the web UI and in the API
+  (`command_failed` with `inverter_exception`). Before, the UI said only
+  "no read-back from the inverter". A schedule save is several writes:
+  when the inverter refuses one after taking earlier ones, `applied` is
+  the new `partial`, in the response and in the activity log.
+
+### Changed
+
+- A schedule window's "Min SoC on grid" takes any value from 0 to 100.
+  The 10 % floor from the installer's range is no longer applied in the
+  UI, the API or the gateway: the inverter decides, and a refusal is
+  reported (above). Max SoC and the target SoC keep their 10 % floor.
+
 - The release preflight (`make prerelease` / `make final`) runs a
   Greptile review of everything since the last final release tag: any
   finding blocks the release (`GREPTILE_SKIP=1` ships anyway). An

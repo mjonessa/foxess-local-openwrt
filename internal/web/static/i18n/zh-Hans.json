@@ -834,5 +834,15 @@
   "drifts {d} s a day": "每天漂移 {d} 秒",
   "{n} of {m} readings agree": "{m} 次读数中 {n} 次一致",
   "{n} s ahead of the site's time": "比站点时间快 {n} 秒",
-  "{n} s behind the site's time": "比站点时间慢 {n} 秒"
+  "{n} s behind the site's time": "比站点时间慢 {n} 秒",
+  "partly applied": "部分应用",
+  "illegal function": "非法功能",
+  "illegal data address": "非法数据地址",
+  "illegal data value": "非法数据值",
+  "device failure": "设备故障",
+  "device busy": "设备忙",
+  "the inverter refused the change (Modbus exception {code}: {name})": "逆变器拒绝了此更改（Modbus 异常 {code}：{name}）",
+  "the inverter refused the change (Modbus exception {code})": "逆变器拒绝了此更改（Modbus 异常 {code}）",
+  "part of it was already written; reload to see what the inverter holds": "部分内容已写入；请重新加载以查看逆变器当前的设置",
+  "nothing was changed": "未做任何更改"
 }

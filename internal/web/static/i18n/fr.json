@@ -834,5 +834,15 @@
   "drifts {d} s a day": "dérive de {d} s par jour",
   "{n} of {m} readings agree": "{n} mesures sur {m} concordent",
   "{n} s ahead of the site's time": "{n} s d’avance sur l’heure du site",
-  "{n} s behind the site's time": "{n} s de retard sur l’heure du site"
+  "{n} s behind the site's time": "{n} s de retard sur l’heure du site",
+  "partly applied": "appliqué en partie",
+  "illegal function": "fonction non autorisée",
+  "illegal data address": "adresse de données non autorisée",
+  "illegal data value": "valeur de données non autorisée",
+  "device failure": "défaillance de l'appareil",
+  "device busy": "appareil occupé",
+  "the inverter refused the change (Modbus exception {code}: {name})": "l'onduleur a refusé la modification (exception Modbus {code} : {name})",
+  "the inverter refused the change (Modbus exception {code})": "l'onduleur a refusé la modification (exception Modbus {code})",
+  "part of it was already written; reload to see what the inverter holds": "une partie a déjà été écrite ; rechargez pour voir ce que l'onduleur conserve",
+  "nothing was changed": "rien n'a été modifié"
 }

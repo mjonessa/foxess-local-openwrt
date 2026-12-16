@@ -26,6 +26,9 @@ type Result struct {
 	// and when its answer came back (KindRead, acked) — the inverter
 	// sampled the registers between them (the clock estimate's bounds).
 	SentAt, AnsweredAt time.Time
+	// Refused: the write the inverter refused with a Modbus exception
+	// (failed commands only; nil for every other failure).
+	Refused *Refusal
 }
 
 // Wait blocks until the command with the given id reaches a terminal
@@ -101,7 +104,7 @@ func terminal(s Status) bool {
 
 // result lifts the terminal outcome for Wait.
 func (rt *rtCommand) result() Result {
-	res := Result{ID: rt.id, Kind: rt.cmd.Kind, Origin: rt.cmd.Origin, Status: rt.status, Detail: rt.detail, Unchanged: rt.unchanged}
+	res := Result{ID: rt.id, Kind: rt.cmd.Kind, Origin: rt.cmd.Origin, Status: rt.status, Detail: rt.detail, Unchanged: rt.unchanged, Refused: rt.refused}
 	if rt.cmd.Kind == KindRead && rt.status == StatusAcked {
 		res.Registers = append([]RegisterValue(nil), rt.current...)
 		res.SentAt, res.AnsweredAt = rt.readSentAt, rt.readAnsweredAt

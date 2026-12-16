@@ -14,7 +14,7 @@ const (
 	socMax   = 100 // SoC percent fields
 	// Enabled scheduler groups: the installer schema's ranges
 	// (k121__segmented_time_mode, dump 2026-11-16).
-	slotSocMin   = 10    // max SoC / min SoC on grid / fd SoC
+	slotSocMin   = 10    // max SoC / fd SoC (min SoC on grid: 0, the inverter judges)
 	slotFdPwrMax = 10500 // fd power W
 	slotWMMax    = 7     // spec Table 3-11 work-mode enum (1 SelfUse .. 7 ForceDischarge)
 	// wmVPPDischarge is the force discharge Amber writes through the

@@ -447,18 +447,22 @@ func parseSlots(c Command) []slot {
 // hhmmMin converts packed HHMM to minutes.
 func hhmmMin(v int) int { return v>>8*60 + v&0xFF }
 
-// enabledSlotBounds applies the installer's ranges to an enabled slot
-// (disabled slots keep the looser wire bounds: the inverter holds values
-// there that a round-trip must be able to write back).
+// enabledSlotBounds applies the installer's ranges to an enabled slot,
+// all but min SoC on grid (disabled slots keep the looser wire bounds:
+// the inverter holds values there that a round-trip must be able to
+// write back).
 func enabledSlotBounds(pfx string, s slot) error {
 	for _, f := range []struct {
 		name string
 		v    int
-	}{{"maxsoc", s.maxsoc}, {"minsoc", s.minsoc}, {"fdsoc", s.fdsoc}} {
+	}{{"maxsoc", s.maxsoc}, {"fdsoc", s.fdsoc}} {
 		if err := rangeInt(pfx+f.name, f.v, slotSocMin, socMax); err != nil {
 			return err
 		}
 	}
+	// min SoC on grid: the wire's 0..100 only (validateSlot) — the
+	// inverter judges a value below the schema's 10, and a refusal is
+	// reported (Result.Refused; owner, 2026-12-16)
 	return rangeInt(pfx+"fdpwr", s.fdpwr, 0, slotFdPwrMax)
 }
 
