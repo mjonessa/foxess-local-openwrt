@@ -20,6 +20,8 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+## [v0.8.0] - 2026-12-16
+
 ### Added
 
 - When the inverter refuses a write, the error says so: the Modbus
