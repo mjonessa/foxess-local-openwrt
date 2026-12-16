@@ -83,6 +83,9 @@ type fakeInverter struct {
 	// corruptFn06 makes the next fn06 echo report a different value — a
 	// device read-back mismatch.
 	corruptFn06 bool
+	// refuse: a write starting at this register is answered with this
+	// Modbus exception code (refuseWrite).
+	refuse map[int]byte
 }
 
 // defaultRegisters is the device's current state: the live capture's
@@ -128,7 +131,11 @@ func (f *fakeInverter) echo(fr frame.Frame) []byte {
 	if corrupt {
 		f.corruptFn06 = false
 	}
+	code, refused := f.refuse[mb.Addr]
 	f.mu.Unlock()
+	if refused && (mb.Fn == 0x06 || mb.Fn == 0x10) {
+		return []byte{0x01, mb.Fn | 0x80, code}
+	}
 	switch mb.Fn {
 	case 0x03, 0x04:
 		p := make([]byte, 3+2*mb.Count)
@@ -394,10 +401,11 @@ type problemBody struct {
 		Field   string `json:"field"`
 		Message string `json:"message"`
 	} `json:"errors"`
-	Applied    string     `json:"applied"`
-	Setting    string     `json:"setting"`
-	Remaining  *int       `json:"remaining"`
-	NextFreeAt *time.Time `json:"next_free_at"`
+	Applied           string     `json:"applied"`
+	Setting           string     `json:"setting"`
+	Remaining         *int       `json:"remaining"`
+	NextFreeAt        *time.Time `json:"next_free_at"`
+	InverterException *int       `json:"inverter_exception"`
 }
 
 // wantStatus asserts the response's status code.
@@ -549,4 +557,15 @@ func TestInternalErrorIsGeneric(t *testing.T) {
 	if rr.Code != http.StatusInternalServerError || strings.Contains(rr.Body.String(), "/var/lib") {
 		t.Fatalf("%d %s", rr.Code, rr.Body.String())
 	}
+}
+
+// refuseWrite makes the inverter answer every write starting at addr
+// with Modbus exception code.
+func (f *fakeInverter) refuseWrite(addr int, code byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.refuse == nil {
+		f.refuse = map[int]byte{}
+	}
+	f.refuse[addr] = code
 }

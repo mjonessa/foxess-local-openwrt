@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -357,5 +358,73 @@ func TestFailedCommandReleasesSlot(t *testing.T) {
 	// complete id2 with its correct ack
 	if aerr := ack(gw, id2, []byte{0x01, 0x06, 0xa0, 0x28, 0x00, 0x00}); aerr != nil {
 		t.Fatalf("ack id2: %v", aerr)
+	}
+}
+
+// TestAckScheduleWriteRefused (owner, 2026-12-16): the inverter answering
+// a write with a Modbus exception fails the command with what it refused —
+// the block, the exception code and its name — and how many of the
+// command's earlier writes it had already taken (a schedule push is
+// paced: 48000 lands before 48010 is sent). Nothing after the refused
+// write is sent.
+func TestAckScheduleWriteRefused(t *testing.T) {
+	clk := &vclock{now: fixedNow()}
+	gw, inj := newTestGW(t, clk)
+	gw.SetFlow("c1")
+	c := baseSchedule()
+	setSlot(&c, 1, sMinSoc, 5)
+	id, err := gw.Submit(context.Background(), c)
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	feedReadResponses(t, gw, id, currentSet())
+	if aerr := ack(gw, id, writeAckPDU(regModeEn, blockModeEn)); aerr != nil {
+		t.Fatalf("ack 48000: %v", aerr)
+	}
+	sent := len(inj.injected())
+	if aerr := ack(gw, id, []byte{fnUnit, fnWriteMulti | exceptionBit, 0x03}); !errors.Is(aerr, ErrModbusException) {
+		t.Fatalf("exception echo: got %v, want ErrModbusException", aerr)
+	}
+	res, err := gw.Wait(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != StatusFailed {
+		t.Fatalf("status %s, want failed", res.Status)
+	}
+	want := Refusal{Addr: regSlotTable, Count: blockSlotCnt, Code: 3, Applied: 1}
+	if res.Refused == nil || *res.Refused != want {
+		t.Fatalf("refused %+v, want %+v", res.Refused, want)
+	}
+	for _, s := range []string{"modbus exception 3", "illegal data value", "48010", "1 earlier write"} {
+		if !strings.Contains(res.Detail, s) {
+			t.Errorf("detail %q does not contain %q", res.Detail, s)
+		}
+	}
+	if n := len(inj.injected()); n != sent {
+		t.Errorf("injected %d more frames after the refusal, want 0", n-sent)
+	}
+}
+
+// TestAckFirstWriteRefused: a refusal of the command's first write
+// reports no earlier write taken.
+func TestAckFirstWriteRefused(t *testing.T) {
+	clk := &vclock{now: fixedNow()}
+	gw, _ := newTestGW(t, clk)
+	gw.SetFlow("c1")
+	id, err := gw.Submit(context.Background(), Command{Kind: KindWorkMode, Params: map[Param]int{ParamMode: 1}})
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	_ = ack(gw, id, []byte{fnUnit, fnWriteOne | exceptionBit, 0x02})
+	res, err := gw.Wait(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Refused == nil || res.Refused.Code != 2 || res.Refused.Applied != 0 || res.Refused.Addr != regWorkMode {
+		t.Fatalf("refused %+v, want code 2 at %d, none applied", res.Refused, regWorkMode)
+	}
+	if !strings.Contains(res.Detail, "illegal data address") {
+		t.Errorf("detail %q does not name exception 2", res.Detail)
 	}
 }

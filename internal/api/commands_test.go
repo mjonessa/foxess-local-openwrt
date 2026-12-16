@@ -268,8 +268,10 @@ func TestPutScheduleBadWindow(t *testing.T) {
 	}
 }
 
-// TestPutScheduleBounds: an enabled group's SoC fields are 10..100 and
-// its fd power 0..10500 W (the installer schema's segmented-time ranges)
+// TestPutScheduleBounds: an enabled group's max and fd SoC are 10..100,
+// its min SoC on grid 0..100 (the inverter judges the rest — owner,
+// 2026-12-16), and its fd power 0..10500 W (the installer schema's
+// segmented-time ranges)
 // → 400 invalid_value naming the field, nothing sent. A disabled group's
 // values are not checked (it is written in the unused-group shape).
 func TestPutScheduleBounds(t *testing.T) {
@@ -280,7 +282,8 @@ func TestPutScheduleBounds(t *testing.T) {
 		set   func(g *scheduleGroup)
 	}{
 		{"groups[0].max_soc_pct", func(g *scheduleGroup) { g.MaxSocPct = 9 }},
-		{"groups[0].min_soc_on_grid_pct", func(g *scheduleGroup) { g.MinSocOnGridPct = 9 }},
+		{"groups[0].min_soc_on_grid_pct", func(g *scheduleGroup) { g.MinSocOnGridPct = -1 }},
+		{"groups[0].min_soc_on_grid_pct", func(g *scheduleGroup) { g.MinSocOnGridPct = 101 }},
 		{"groups[0].fd_soc_pct", func(g *scheduleGroup) { g.FdSocPct = 101 }},
 		{"groups[0].fd_pwr_w", func(g *scheduleGroup) { g.FdPwrW = 10501 }},
 	} {
@@ -300,6 +303,55 @@ func TestPutScheduleBounds(t *testing.T) {
 	rr := h.do(t, httpPut, "/api/v1/schedule", RoleStandard, scheduleWith(ok, off))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("bounds inclusive: got %d (%s)", rr.Code, rr.Body.String())
+	}
+}
+
+// TestPutScheduleMinSocOnGridBelowTen (owner, 2026-12-16): a min SoC on
+// grid below the installer schema's 10 goes to the inverter; one it takes
+// is saved.
+func TestPutScheduleMinSocOnGridBelowTen(t *testing.T) {
+	h := newHarness(t)
+	g := scheduleGroup{Index: 1, Enabled: true, Start: testTime1101, End: testTime1359, WorkMode: workModeSelfUse, MaxSocPct: 100, MinSocOnGridPct: 0, FdSocPct: 10}
+	off := scheduleGroup{Index: 2, Enabled: false, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse}
+	rr := h.do(t, httpPut, "/api/v1/schedule", RoleStandard, scheduleWith(g, off))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("min SoC on grid 0: got %d (%s)", rr.Code, rr.Body.String())
+	}
+}
+
+// TestPutScheduleRefused (owner, 2026-12-16): the inverter refusing the
+// slot table with a Modbus exception → 502 command_failed carrying the
+// exception code and its detail; the 48000 write before it had landed,
+// so applied is partial.
+func TestPutScheduleRefused(t *testing.T) {
+	h := newHarness(t)
+	h.inv.refuseWrite(regSlotTableAddr, 3)
+	g := scheduleGroup{Index: 1, Enabled: true, Start: testTime1101, End: testTime1359, WorkMode: workModeSelfUse, MaxSocPct: 100, MinSocOnGridPct: 5, FdSocPct: 10}
+	off := scheduleGroup{Index: 2, Enabled: false, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse}
+	rr := h.do(t, httpPut, "/api/v1/schedule", RoleStandard, scheduleWith(g, off))
+	p := checkProblem(t, rr, http.StatusBadGateway, "command_failed")
+	if p.Applied != confirmedPartial {
+		t.Errorf("applied: %q, want %q", p.Applied, confirmedPartial)
+	}
+	if p.InverterException == nil || *p.InverterException != 3 {
+		t.Errorf("inverter_exception: %v, want 3", p.InverterException)
+	}
+	if !strings.Contains(p.Detail, "illegal data value") {
+		t.Errorf("detail %q does not name the exception", p.Detail)
+	}
+}
+
+// TestPutWorkModeRefused: a refused single write → applied no.
+func TestPutWorkModeRefused(t *testing.T) {
+	h := newHarness(t)
+	h.inv.refuseWrite(regWorkModeAddr, 3)
+	rr := h.do(t, httpPut, "/api/v1/work-mode", RoleStandard, map[string]string{jsonFieldWorkMode: workModeFeedIn})
+	p := checkProblem(t, rr, http.StatusBadGateway, "command_failed")
+	if p.Applied != confirmedNo {
+		t.Errorf("applied: %q, want %q", p.Applied, confirmedNo)
+	}
+	if p.InverterException == nil || *p.InverterException != 3 {
+		t.Errorf("inverter_exception: %v, want 3", p.InverterException)
 	}
 }
 

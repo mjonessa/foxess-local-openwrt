@@ -443,6 +443,9 @@ type problem struct {
 	Setting    string     `json:"setting,omitempty"`
 	Remaining  *int       `json:"remaining,omitempty"`
 	NextFreeAt *time.Time `json:"next_free_at,omitempty"`
+	// InverterException: command_failed because the inverter refused a
+	// write — its Modbus exception code.
+	InverterException *int `json:"inverter_exception,omitempty"`
 }
 
 // fieldError is one 400 detail (the spec's errors[] entries).
