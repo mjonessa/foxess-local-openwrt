@@ -33,7 +33,7 @@ const (
 
 // Slot register offsets inside one 48010 time group (mon150
 // printSlotTable: en, start, end, workmode, maxsoc:minsoc, fdsoc, fdpwr,
-// res x3).
+// res, after-cutoff, res).
 const (
 	slotEnOff    = 0
 	slotStartOff = 1

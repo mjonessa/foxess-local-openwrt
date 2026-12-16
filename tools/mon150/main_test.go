@@ -10,6 +10,33 @@ import (
 	protocol "foxesslocal/internal/frame"
 )
 
+// TestSlotTableAfterCutoff: the +8 register captures decoded (profile §5:
+// the action after a force window's cut-off SoC) is named in the group row
+// and not flagged as a reserved surprise; a value we cannot name still is.
+func TestSlotTableAfterCutoff(t *testing.T) {
+	vals := make([]uint16, 80)
+	// group 1 enabled, force discharge, +8 = 3 (self-use)
+	vals[0], vals[3], vals[8] = 1, 7, 3
+	// group 2 enabled, +8 = 5 (a value we cannot name)
+	vals[10], vals[13], vals[18] = 1, 7, 5
+	p := make([]byte, 7+160)
+	p[0], p[1], p[6] = 0x01, 0x10, 160
+	p[2], p[3], p[4], p[5] = 0xBB, 0x8A, 0x00, 80 // 48010 x80
+	for i, v := range vals {
+		p[7+2*i], p[8+2*i] = byte(v>>8), byte(v)
+	}
+	out := slotTable(48010, p, 80)
+	if !strings.Contains(out, "ac=self-use") {
+		t.Errorf("group 1's decoded +8 not named:\n%s", out)
+	}
+	if !strings.Contains(out, "ac=?5") || !strings.Contains(out, "r18=5") {
+		t.Errorf("an unnamed +8 value must show raw and stay flagged:\n%s", out)
+	}
+	if strings.Contains(out, "r8=3") {
+		t.Errorf("a decoded +8 must not be flagged as a reserved surprise:\n%s", out)
+	}
+}
+
 // TestParseConnMeta pins the meta.jsonl contract: conn_open/conn_close ts,
 // per-write bytes_s2c records, s2c_drop ranges, and the whole-file close
 // summary never matching as a chunk.

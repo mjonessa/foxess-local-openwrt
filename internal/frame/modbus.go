@@ -70,7 +70,7 @@ func RegName(addr int) string {
 	case 48000:
 		return "mode-scheduler block (r0=enable)"
 	case 48010:
-		return "time groups 1-8 (per group: en, start, end, workmode, maxsoc:minsoc, fdsoc, fdpwr, res x3)"
+		return "time groups 1-8 (per group: en, start, end, workmode, maxsoc:minsoc, fdsoc, fdpwr, res, after-cutoff (1 standby/3 self-use), r9=2)"
 	case 10110:
 		return "ro @10110"
 	case 41000:
