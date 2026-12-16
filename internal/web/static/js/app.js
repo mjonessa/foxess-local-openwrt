@@ -76,7 +76,7 @@ const S = {
   cmdBusy: 0,            // in-flight command count (PUT/POST/DELETE only)
   busyWatchdog: null,    // timer that force-clears a stuck busy state
   roleLocked: new Map(), // cmd -> required role (sticky until sign-out)
-  audit: { items: [], before: null, exhausted: false },
+  audit: { items: [], before: null, exhausted: false, stale: false },
   auditFilters: { source: "", action: "" },
   messages: { items: [], before: null, exhausted: false },
   msgFilters: { dir: "", frame: "" },
@@ -502,6 +502,7 @@ function refusedText(p) {
 
 document.body.addEventListener("htmx:response:error", (e) => {
   const ctx = e.detail.ctx;
+  if (isCmd(ctx)) S.audit.stale = true; // the failure audited a row too
   let p = { code: "unknown", title: tr("request failed"), status: ctx.response.status };
   try { p = JSON.parse(ctx.text); }
   catch { /* non-JSON error body */ }
@@ -523,6 +524,9 @@ document.body.addEventListener("htmx:response:error", (e) => {
 document.body.addEventListener("htmx:after:request", (e) => {
   const ctx = e.detail.ctx;
   if (ctx.response.status >= 400) return;
+  // a command wrote an audit row: the Activity page must not keep
+  // showing the list it fetched before the command ran
+  if (isCmd(ctx)) S.audit.stale = true;
   const path = ctx.request.action.replace(location.origin, "");
   let body = null;
   try { body = ctx.text ? JSON.parse(ctx.text) : null; }
@@ -2627,8 +2631,12 @@ function whyText(policy, action) {
 }
 
 async function renderAudit() {
-  const first = S.audit.items.length === 0;
+  // A command since the last visit wrote audit rows; the page has no
+  // other way to learn of them, so fetch instead of showing the stale
+  // list. A failed fetch keeps the flag: the next render tries again.
+  const first = S.audit.items.length === 0 || S.audit.stale;
   if (first && !(await fetchAuditPage(null, true))) return null;
+  S.audit.stale = false;
   const f = S.auditFilters;
   let lastDay = "";
   const items = S.audit.items.map((a) => {
@@ -4290,7 +4298,7 @@ document.addEventListener("submit", (e) => {
     e.preventDefault();
     const action = e.submitter?.name === "action" ? e.submitter.value : S.auditFilters.action;
     S.auditFilters = { source: e.target.source.value.trim(), action };
-    S.audit = { items: [], before: null, exhausted: false };
+    S.audit = { items: [], before: null, exhausted: false, stale: false };
     render();
   } else if (e.target.id === "messages-form") {
     e.preventDefault();
