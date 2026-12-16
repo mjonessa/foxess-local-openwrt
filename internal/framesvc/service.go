@@ -574,7 +574,10 @@ func (s *Service) feedC2S(fl *flow, data []byte, now time.Time) ([]frame.Frame, 
 	}
 	askers := make([]asker, len(frames))
 	for i := range frames {
-		if kind, _ := frame.Decode(frames[i]); isAnswer(kind) {
+		// A refusal matches no frame class (the write reply's lead 0x92
+		// is past cfg91's 0x91; mbecho wants six bytes), so the gate
+		// admits the three-byte exception PDU explicitly.
+		if kind, _ := frame.Decode(frames[i]); isAnswer(kind) || isExceptionPayload(frames[i].Payload) {
 			askers[i] = fl.reqs.route(frames[i], now)
 		}
 	}
