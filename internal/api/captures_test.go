@@ -19,7 +19,7 @@ func TestMaintenanceCapture(t *testing.T) {
 	c := wincap.New(t.TempDir(), 1<<20, func() time.Time { return clk }, "test")
 	h.srv.captures = c
 
-	rec := h.do(t, httpPost, pathMaintenance, RoleInstaller, map[string]any{"duration": "30m", "capture": true})
+	rec := h.do(t, httpPost, pathMaintenance, RoleInstaller, map[string]any{"duration": "30m", captureField: true})
 	if rec.Code != http.StatusOK || !c.Active() {
 		t.Fatalf("open with capture: %d %s, active %v", rec.Code, rec.Body.String(), c.Active())
 	}

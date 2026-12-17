@@ -11,6 +11,10 @@ import (
 // MaintenanceRequest.duration).
 const durationField = "duration"
 
+// captureField is the request-body key for asking a window to record its
+// traffic; the audit kind of a capture download is a separate vocabulary.
+const captureField = "capture"
+
 // maintenanceBody mirrors the spec's MaintenanceState schema.
 type maintenanceBody struct {
 	Active         bool       `json:"active"`

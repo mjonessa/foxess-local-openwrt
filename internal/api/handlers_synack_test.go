@@ -90,7 +90,7 @@ func TestSynAckDurationCap(t *testing.T) {
 // open leaves the window closed.
 func TestSynAckCaptureUnavailable(t *testing.T) {
 	h := newHarness(t)
-	rr := h.do(t, httpPost, "/api/v1/synthetic-ack", RoleInstaller, map[string]any{durationField: "5m", auditKindCapture: true})
+	rr := h.do(t, httpPost, "/api/v1/synthetic-ack", RoleInstaller, map[string]any{durationField: "5m", captureField: true})
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("POST capture: got %d, want 400 (body: %s)", rr.Code, rr.Body.String())
 	}
@@ -132,7 +132,7 @@ func TestSynAckCaptureLifecycle(t *testing.T) {
 	h := newHarnessCap(t)
 	// maintenance opens with capture: the recording belongs to it
 	rr := h.do(t, httpPost, "/api/v1/maintenance", RoleInstaller,
-		map[string]any{durationField: "30m", "capture": true})
+		map[string]any{durationField: "30m", captureField: true})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("POST /maintenance: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
 	}
@@ -165,7 +165,7 @@ func TestSynAckCaptureLifecycle(t *testing.T) {
 	// a short synthetic window with capture ends its recording at the
 	// deadline even though nobody closes it
 	rr = h.do(t, httpPost, "/api/v1/synthetic-ack", RoleInstaller,
-		map[string]any{durationField: "1s", auditKindCapture: true})
+		map[string]any{durationField: "1s", captureField: true})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("POST capture window: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
 	}
