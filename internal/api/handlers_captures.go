@@ -93,6 +93,10 @@ func (s *Server) capWanted(which string) bool {
 // wants: an expired window must not keep recording after its
 // false-success replies stop.
 func (s *Server) sweepWindowCaptures() {
+	// winMu first: a sweep must never run between a window's claim and
+	// its open (the open helpers hold winMu across both).
+	s.winMu.Lock()
+	defer s.winMu.Unlock()
 	s.capMu.Lock()
 	defer s.capMu.Unlock()
 	if s.capWant.syn && (s.syn == nil || !s.syn.Active()) {

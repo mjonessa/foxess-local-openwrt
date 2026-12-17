@@ -37,6 +37,37 @@ func WithSynAck(w SynAckWindow) ServerOption {
 	return func(s *Server) { s.syn = w }
 }
 
+// openSynWindow claims the recording and opens the window under one
+// lock: a concurrent sweep must never see the gap between the two and
+// stop a recording that was just claimed.
+func (s *Server) openSynWindow(d time.Duration, actor string, capture bool) (started bool, err error) {
+	s.winMu.Lock()
+	defer s.winMu.Unlock()
+	started, err = s.capStart("syn", capture)
+	if err != nil {
+		return false, err
+	}
+	if err := s.syn.Open(d, actor); err != nil {
+		if started {
+			s.capClear("syn")
+		}
+		return false, err
+	}
+	return started, nil
+}
+
+// closeSynWindow ends the window and releases its recording claim under
+// one lock, for the same reason as openSynWindow.
+func (s *Server) closeSynWindow(actor string) error {
+	s.winMu.Lock()
+	defer s.winMu.Unlock()
+	if err := s.syn.Close(actor); err != nil {
+		return err
+	}
+	s.capClear("syn")
+	return nil
+}
+
 // handleSynAckGet is GET /synthetic-ack (read-only): the window state.
 func (s *Server) handleSynAckGet(w http.ResponseWriter, _ *http.Request, _ Token) {
 	s.writeSynAck(w)
@@ -97,17 +128,10 @@ func (s *Server) handleSynAckOpen(w http.ResponseWriter, r *http.Request, tk Tok
 		writeProblem(w, http.StatusBadRequest, badField("capture", "captures are not available on this server"))
 		return
 	}
-	// The recording starts before the window opens: a failed open must
-	// never leave false-success replies running without it.
-	started, err := s.capStart("syn", body.Capture)
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
-	if err := s.syn.Open(d, tk.Name); err != nil {
-		if started {
-			s.capClear("syn")
-		}
+	// The recording starts before the window opens, under one lock: a
+	// failed open must never leave false-success replies running
+	// without it, nor a sweep cut a recording that was just claimed.
+	if _, err := s.openSynWindow(d, tk.Name, body.Capture); err != nil {
 		if errors.Is(err, framesvc.ErrSynAckTooLong) {
 			writeProblem(w, http.StatusBadRequest, badField("duration", err.Error()))
 			return
@@ -127,7 +151,7 @@ func (s *Server) handleSynAckClose(w http.ResponseWriter, _ *http.Request, tk To
 		})
 		return
 	}
-	if err := s.syn.Close(tk.Name); err != nil {
+	if err := s.closeSynWindow(tk.Name); err != nil {
 		if errors.Is(err, framesvc.ErrSynAckNotActive) {
 			writeProblem(w, http.StatusConflict, problem{
 				Title:  "Synthetic-ack not active",
@@ -139,6 +163,5 @@ func (s *Server) handleSynAckClose(w http.ResponseWriter, _ *http.Request, tk To
 		s.internal(w, err)
 		return
 	}
-	s.capClear("syn") // the window is over: release its recording claim
 	s.writeSynAck(w)
 }

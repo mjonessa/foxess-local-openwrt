@@ -155,6 +155,10 @@ type Server struct {
 	// claim (handlers_captures.go)
 	capMu   sync.Mutex
 	capWant capWants
+	// winMu serialises a window's open/close (claim + window state) with
+	// the expiry sweep: a sweep must never see the gap between claiming
+	// the recording and opening the window
+	winMu sync.Mutex
 	// firmware keeps the cloud's firmware files (nil: not offered).
 	firmware *fwstore.Store
 	mux      *http.ServeMux
