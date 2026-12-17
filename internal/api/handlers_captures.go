@@ -64,6 +64,18 @@ func (s *Server) clearExpiredClaim(which string, active bool) {
 	}
 }
 
+// maintLive reports whether the maintenance window is live right now.
+// Maintenance.Active() clears its state flag only on the expiry tick (up
+// to maintTickPeriod after the deadline), so a claim must not survive a
+// reopen — or a sweep — that lands in that gap. View().Remaining is the
+// machine's own deadline-vs-clock delta computed under its lock, making
+// this an atomic liveness snapshot. The synthetic-ack seam Active() is
+// already deadline-based, so it needs no such guard. Callers hold winMu.
+func (s *Server) maintLive() bool {
+	v := s.maint.View()
+	return v.Active && v.Remaining > 0
+}
+
 // capStart ensures recording runs while want is set; started reports
 // whether this call started the capturer, so a failed window open can
 // roll the claim back. A second window asking for the same recording
@@ -115,7 +127,7 @@ func (s *Server) sweepWindowCaptures() {
 	if s.capWant.syn && (s.syn == nil || !s.syn.Active()) {
 		s.capWant.syn = false
 	}
-	if s.capWant.maint && !s.maint.Active() {
+	if s.capWant.maint && !s.maintLive() {
 		s.capWant.maint = false
 	}
 	s.stopCaptureLocked()

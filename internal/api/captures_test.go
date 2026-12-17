@@ -7,6 +7,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"foxesslocal/internal/forward"
+	"foxesslocal/internal/policy"
 	"foxesslocal/internal/wincap"
 )
 
@@ -161,4 +163,80 @@ func TestReopenAfterExpiryDropsStaleClaim(t *testing.T) {
 	if !h.cap.Active() {
 		t.Fatal("re-arming without capture cut a live recording")
 	}
+}
+
+// newRealMaintHarness swaps a real forward.Maintenance onto the harness's
+// virtual clock: the fake never expires, and the reap-lag repro needs the
+// machine's own state-based Active().
+func newRealMaintHarness(t *testing.T) (*harness, *forward.Maintenance) {
+	t.Helper()
+	h := newHarnessCap(t)
+	m := forward.NewMaintenance(h.st, h.clk.get,
+		func() policy.ForwardMode { return policy.ModeOff },
+		func(string, string) {})
+	h.srv.maint = m
+	return h, m
+}
+
+// TestMaintReopenInExpiryGapDropsClaim: the maintenance machine flips
+// Active() only on its expiry tick, so a capture-less reopen landing
+// inside the reap lag must still drop the stale claim (the residual half
+// of the "recording survives reopening" P2).
+func TestMaintReopenInExpiryGapDropsClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, m := newRealMaintHarness(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go m.Run(ctx)
+		openCaptureWindow(t, h, pathMaintenance, "1s")
+		if !h.cap.Active() {
+			t.Fatal("the window did not start recording")
+		}
+		// Past the deadline, inside the reap lag: the machine's
+		// state-based Active() still reports true until its tick runs.
+		h.clk.advance(1500 * time.Millisecond)
+		if !m.Active() {
+			t.Fatal("the machine reaped before the reopen; the gap is not exercised")
+		}
+		rr := h.do(t, httpPost, pathMaintenance, RoleInstaller,
+			map[string]any{durationField: windowDuration})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("reopen: %d %s", rr.Code, rr.Body.String())
+		}
+		var view struct {
+			Capturing bool `json:"capturing"`
+		}
+		decode(t, h.do(t, httpGet, pathMaintenance, RoleReadOnly, nil), &view)
+		if view.Capturing || h.cap.Active() {
+			t.Fatal("a capture-less reopen in the reap lag kept recording")
+		}
+	})
+}
+
+// TestMaintReopenCaptureTrueStartsFreshSession: a capture:true reopen
+// after expiry starts a fresh recording session instead of silently
+// continuing the pre-expiry one.
+func TestMaintReopenCaptureTrueStartsFreshSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, m := newRealMaintHarness(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go m.Run(ctx)
+		openCaptureWindow(t, h, pathMaintenance, "1s")
+		h.clk.advance(1500 * time.Millisecond)
+		openCaptureWindow(t, h, pathMaintenance, windowDuration)
+		list, err := h.cap.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		live := 0
+		for _, info := range list {
+			if info.Stopped == nil {
+				live++
+			}
+		}
+		if len(list) != 2 || live != 1 {
+			t.Fatalf("sessions: %+v, want the old stopped and one live", list)
+		}
+	})
 }

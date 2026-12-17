@@ -38,7 +38,8 @@ version; anything else bumps the patch version.
   read: a claim-aware sweep runs on a tick, replacing the command-layer
   watcher that stopped the shared capturer on every maintenance close
   or expiry — including while another window still wanted the
-  recording. An expired window's claim does not survive a reopen:
+  recording. An expired window's claim does not survive a reopen —
+  including the maintenance machine's one-second reap lag:
   capture:false on the reopened window records nothing.
 
 ## [v0.8.0] - 2026-12-16
