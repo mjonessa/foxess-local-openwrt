@@ -86,11 +86,102 @@ func TestSynAckDurationCap(t *testing.T) {
 }
 
 // TestSynAckCaptureUnavailable: capture without a capturer is a 400, not
-// a silent no-op (the maintenance handler's contract).
+// a silent no-op (the maintenance handler's contract), and the refused
+// open leaves the window closed.
 func TestSynAckCaptureUnavailable(t *testing.T) {
 	h := newHarness(t)
-	rr := h.do(t, httpPost, "/api/v1/synthetic-ack", RoleInstaller, map[string]any{durationField: "5m", "capture": true})
+	rr := h.do(t, httpPost, "/api/v1/synthetic-ack", RoleInstaller, map[string]any{durationField: "5m", auditKindCapture: true})
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("POST capture: got %d, want 400 (body: %s)", rr.Code, rr.Body.String())
+	}
+	rr = h.do(t, httpGet, "/api/v1/synthetic-ack", RoleReadOnly, nil)
+	var body synAckBody
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	if body.Active {
+		t.Fatal("a refused capture left the window active")
+	}
+}
+
+// TestSynAckZeroDuration: a non-positive duration is a field error, not
+// a server error — a malformed body must never open the window.
+func TestSynAckZeroDuration(t *testing.T) {
+	h := newHarness(t)
+	for _, d := range []string{"0s", "-1m"} {
+		rr := h.do(t, httpPost, "/api/v1/synthetic-ack", RoleInstaller, map[string]string{durationField: d})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("POST %s: got %d, want 400 (body: %s)", d, rr.Code, rr.Body.String())
+		}
+	}
+	rr := h.do(t, httpGet, "/api/v1/synthetic-ack", RoleReadOnly, nil)
+	var body synAckBody
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	if body.Active {
+		t.Fatal("a refused duration left the window active")
+	}
+}
+
+// TestSynAckCaptureLifecycle: the capturer is shared between the two
+// windows. Closing one must not cut the other's recording; an expired
+// window's claim ends at its deadline (swept on read), so nothing keeps
+// recording after the false-success replies stop.
+func TestSynAckCaptureLifecycle(t *testing.T) {
+	h := newHarnessCap(t)
+	// maintenance opens with capture: the recording belongs to it
+	rr := h.do(t, httpPost, "/api/v1/maintenance", RoleInstaller,
+		map[string]any{durationField: "30m", "capture": true})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("POST /maintenance: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
+	// synthetic-ack opens without capture; closing it must leave the
+	// maintenance recording alone
+	rr = h.do(t, httpPost, "/api/v1/synthetic-ack", RoleInstaller, map[string]string{durationField: "5m"})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("POST /synthetic-ack: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
+	rr = h.do(t, httpDelete, "/api/v1/synthetic-ack", RoleInstaller, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("DELETE /synthetic-ack: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
+	rr = h.do(t, httpGet, "/api/v1/maintenance", RoleReadOnly, nil)
+	var m maintenanceBody
+	if err := json.Unmarshal(rr.Body.Bytes(), &m); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	if !m.Capturing {
+		t.Fatal("closing synthetic-ack cut the maintenance recording")
+	}
+	// end maintenance: with no window wanting it, the capture stops
+	rr = h.do(t, httpDelete, "/api/v1/maintenance", RoleInstaller, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("DELETE /maintenance: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
+	if h.cap.Active() {
+		t.Fatal("maintenance close left the capture running")
+	}
+	// a short synthetic window with capture ends its recording at the
+	// deadline even though nobody closes it
+	rr = h.do(t, httpPost, "/api/v1/synthetic-ack", RoleInstaller,
+		map[string]any{durationField: "1s", auditKindCapture: true})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("POST capture window: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
+	if !h.cap.Active() {
+		t.Fatal("the capture window did not start recording")
+	}
+	h.clk.advance(2 * time.Second)
+	rr = h.do(t, httpGet, "/api/v1/synthetic-ack", RoleReadOnly, nil)
+	var body synAckBody
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	if body.Active || body.Capturing {
+		t.Fatalf("expired window body: %+v, want inactive and not capturing", body)
+	}
+	if h.cap.Active() {
+		t.Fatal("an expired window kept recording")
 	}
 }

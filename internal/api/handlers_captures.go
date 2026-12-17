@@ -29,6 +29,90 @@ func (s *Server) captureRoutes(mux *http.ServeMux) {
 // capturing reports whether a window is recording.
 func (s *Server) capturing() bool { return s.captures != nil && s.captures.Active() }
 
+// capWants records which window asked for recording: the capturer is a
+// single shared instance, so it stops only when no window wants it any
+// more (closing one window must not cut another's recording).
+type capWants struct{ maint, syn bool }
+
+func (w *capWants) set(which string, v bool) {
+	if which == "maint" {
+		w.maint = v
+	} else {
+		w.syn = v
+	}
+}
+
+func (w *capWants) wanted(which string) bool {
+	if which == "maint" {
+		return w.maint
+	}
+	return w.syn
+}
+
+func (w *capWants) any() bool { return w.maint || w.syn }
+
+// capStart ensures recording runs while want is set; started reports
+// whether this call started the capturer, so a failed window open can
+// roll the claim back. A second window asking for the same recording
+// finds it already claimed.
+func (s *Server) capStart(which string, want bool) (started bool, err error) {
+	if !want || s.captures == nil {
+		return false, nil
+	}
+	s.capMu.Lock()
+	defer s.capMu.Unlock()
+	if s.capWant.wanted(which) {
+		return false, nil
+	}
+	s.capWant.set(which, true)
+	if _, err := s.captures.Start(); err != nil {
+		s.capWant.set(which, false)
+		return false, err
+	}
+	return true, nil
+}
+
+// capClear drops a window's claim and stops the capturer when no window
+// wants recording any more.
+func (s *Server) capClear(which string) {
+	s.capMu.Lock()
+	defer s.capMu.Unlock()
+	s.capWant.set(which, false)
+	s.stopCaptureLocked()
+}
+
+// capWanted reports whether a window holds the recording claim.
+func (s *Server) capWanted(which string) bool {
+	s.capMu.Lock()
+	defer s.capMu.Unlock()
+	return s.capWant.wanted(which)
+}
+
+// sweepWindowCaptures ends the claims of windows that are no longer
+// active (expired or closed elsewhere) and stops a capture nothing
+// wants: an expired window must not keep recording after its
+// false-success replies stop.
+func (s *Server) sweepWindowCaptures() {
+	s.capMu.Lock()
+	defer s.capMu.Unlock()
+	if s.capWant.syn && (s.syn == nil || !s.syn.Active()) {
+		s.capWant.syn = false
+	}
+	if s.capWant.maint && !s.maint.Active() {
+		s.capWant.maint = false
+	}
+	s.stopCaptureLocked()
+}
+
+// stopCaptureLocked stops the capturer when no window wants it; callers
+// hold capMu.
+func (s *Server) stopCaptureLocked() {
+	if s.capWant.any() || !s.capturing() {
+		return
+	}
+	s.captures.Stop()
+}
+
 // handleCaptureList is GET /captures (spec listCaptures, installer).
 func (s *Server) handleCaptureList(w http.ResponseWriter, _ *http.Request, _ Token) {
 	items := []wincap.Info{}

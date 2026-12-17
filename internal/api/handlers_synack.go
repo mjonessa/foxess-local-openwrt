@@ -42,10 +42,13 @@ func (s *Server) handleSynAckGet(w http.ResponseWriter, _ *http.Request, _ Token
 	s.writeSynAck(w)
 }
 
-// writeSynAck answers with the window's state.
+// writeSynAck answers with the window's state (sweeping expired claims
+// first, so an expired window reports — and ends — its recording).
 func (s *Server) writeSynAck(w http.ResponseWriter) {
-	view := synAckView{Capturing: s.capturing()}
+	s.sweepWindowCaptures()
+	view := synAckView{}
 	if s.syn != nil && s.syn.Active() {
+		view.Capturing = s.capWanted("syn") && s.capturing()
 		opened, expires := s.syn.OpenedAt(), s.syn.ExpiresAt()
 		view.Active = true
 		view.OpenedAt = &opened
@@ -86,23 +89,31 @@ func (s *Server) handleSynAckOpen(w http.ResponseWriter, r *http.Request, tk Tok
 		writeProblem(w, http.StatusBadRequest, badField("duration", "must be a duration like 5m or 10m"))
 		return
 	}
+	if d <= 0 {
+		writeProblem(w, http.StatusBadRequest, badField("duration", "must be positive"))
+		return
+	}
 	if body.Capture && s.captures == nil {
 		writeProblem(w, http.StatusBadRequest, badField("capture", "captures are not available on this server"))
 		return
 	}
+	// The recording starts before the window opens: a failed open must
+	// never leave false-success replies running without it.
+	started, err := s.capStart("syn", body.Capture)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
 	if err := s.syn.Open(d, tk.Name); err != nil {
+		if started {
+			s.capClear("syn")
+		}
 		if errors.Is(err, framesvc.ErrSynAckTooLong) {
 			writeProblem(w, http.StatusBadRequest, badField("duration", err.Error()))
 			return
 		}
 		s.internal(w, err)
 		return
-	}
-	if body.Capture {
-		if _, err := s.captures.Start(); err != nil {
-			s.internal(w, err)
-			return
-		}
 	}
 	s.writeSynAck(w)
 }
@@ -128,8 +139,6 @@ func (s *Server) handleSynAckClose(w http.ResponseWriter, _ *http.Request, tk To
 		s.internal(w, err)
 		return
 	}
-	if s.captures != nil {
-		s.captures.Stop() // the window is over: so is its capture
-	}
+	s.capClear("syn") // the window is over: release its recording claim
 	s.writeSynAck(w)
 }

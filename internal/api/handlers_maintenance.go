@@ -50,8 +50,9 @@ func (s *Server) handleMaintenanceGet(w http.ResponseWriter, _ *http.Request, _ 
 
 // writeMaintenance answers with the window's state.
 func (s *Server) writeMaintenance(w http.ResponseWriter) {
+	s.sweepWindowCaptures()
 	v := maintenanceViewOf(s.maint.View())
-	v.Capturing = v.Active && s.capturing()
+	v.Capturing = v.Active && s.capWanted("maint") && s.capturing()
 	writeJSON(w, http.StatusOK, v)
 }
 
@@ -89,19 +90,23 @@ func (s *Server) handleMaintenanceOpen(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 
+	// The recording starts before the window opens: a failed open must
+	// never leave an unfettered window running without it.
+	started, err := s.capStart("maint", body.Capture)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
 	if _, err := s.maint.Open(d, tk.Name); err != nil {
+		if started {
+			s.capClear("maint")
+		}
 		if errors.Is(err, forward.ErrDurationTooLong) {
 			writeProblem(w, http.StatusBadRequest, badField("duration", err.Error()))
 			return
 		}
 		s.internal(w, err)
 		return
-	}
-	if body.Capture {
-		if _, err := s.captures.Start(); err != nil {
-			s.internal(w, err)
-			return
-		}
 	}
 	s.writeMaintenance(w)
 }
@@ -122,8 +127,6 @@ func (s *Server) handleMaintenanceClose(w http.ResponseWriter, _ *http.Request, 
 		s.internal(w, err)
 		return
 	}
-	if s.captures != nil {
-		s.captures.Stop() // the window is over: so is its capture
-	}
+	s.capClear("maint") // the window is over: release its recording claim
 	s.writeMaintenance(w)
 }

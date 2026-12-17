@@ -151,6 +151,10 @@ type Server struct {
 	// captures records maintenance windows opened with capture (nil: not
 	// offered).
 	captures *wincap.Capturer
+	// capMu / capWant track which window holds the shared recording
+	// claim (handlers_captures.go)
+	capMu   sync.Mutex
+	capWant capWants
 	// firmware keeps the cloud's firmware files (nil: not offered).
 	firmware *fwstore.Store
 	mux      *http.ServeMux

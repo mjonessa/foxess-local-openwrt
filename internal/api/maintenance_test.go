@@ -19,6 +19,7 @@ type maintenanceBody struct {
 	RemainingS     int64      `json:"remaining_s"`
 	Rearms         int        `json:"rearms"`
 	OverriddenFrom *string    `json:"overridden_from"`
+	Capturing      bool       `json:"capturing"`
 }
 
 // TestMaintenanceInactive: the window starts closed — active false, the

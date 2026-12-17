@@ -23,6 +23,7 @@ import (
 	"foxesslocal/internal/gateway"
 	"foxesslocal/internal/policy"
 	"foxesslocal/internal/store"
+	"foxesslocal/internal/wincap"
 )
 
 // testBase is the fixed clock anchor (C-004: no wall-clock in tests).
@@ -233,29 +234,36 @@ type fakeMaintenance struct {
 // so the handler's error mapping is exercised here too.
 type fakeSynAck struct {
 	mu        sync.Mutex
+	clk       *vclock
 	opened    bool
 	openedAt  time.Time
 	expiresAt time.Time
 }
 
-func newFakeSynAck() *fakeSynAck { return &fakeSynAck{} }
+func newFakeSynAck(c *vclock) *fakeSynAck { return &fakeSynAck{clk: c} }
 
 func (f *fakeSynAck) Open(d time.Duration, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if d <= 0 || d > 15*time.Minute {
+	// Faithful to the service: over the cap is ErrSynAckTooLong, a
+	// non-positive duration is a plain error (the handler must reject it
+	// itself — mapping it here would mask a 500 in production).
+	if d > 15*time.Minute {
 		return framesvc.ErrSynAckTooLong
 	}
+	if d <= 0 {
+		return errors.New("framesvc: synthetic-ack duration must be positive")
+	}
 	f.opened = true
-	f.openedAt = testBase
-	f.expiresAt = testBase.Add(d)
+	f.openedAt = f.clk.get()
+	f.expiresAt = f.openedAt.Add(d)
 	return nil
 }
 
 func (f *fakeSynAck) Close(_ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.opened {
+	if !f.activeLocked() {
 		return framesvc.ErrSynAckNotActive
 	}
 	f.opened = false
@@ -265,7 +273,12 @@ func (f *fakeSynAck) Close(_ string) error {
 func (f *fakeSynAck) Active() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.opened
+	return f.activeLocked()
+}
+
+// activeLocked mirrors the service: the window ends at its deadline.
+func (f *fakeSynAck) activeLocked() bool {
+	return f.opened && f.clk.get().Before(f.expiresAt)
 }
 
 func (f *fakeSynAck) OpenedAt() time.Time {
@@ -353,7 +366,8 @@ type harness struct {
 	srv *Server // the constructed server (h.h is its handler)
 	h   http.Handler
 
-	tokens map[Role]string // role → plaintext
+	tokens map[Role]string  // role → plaintext
+	cap    *wincap.Capturer // non-nil only in the capture harness
 }
 
 func newHarness(t *testing.T) *harness {
@@ -366,6 +380,19 @@ func newHarness(t *testing.T) *harness {
 func newGatedHarness(t *testing.T) *harness {
 	t.Helper()
 	return newHarnessWith(t, true)
+}
+
+// newHarnessCap is a harness with a real capturer in a temp dir, for
+// the window/capture lifecycle tests.
+func newHarnessCap(t *testing.T) *harness {
+	t.Helper()
+	h := newHarnessWith(t, false)
+	capt := wincap.New(filepath.Join(t.TempDir(), "captures"), 64<<20, h.clk.get, "test")
+	h.cap = capt
+	h.srv = New(h.st, h.gw, h.mnt, h.tok, h.fwd, h.bus, h.clk.get,
+		WithSynAck(h.syn), WithCaptures(capt))
+	h.h = h.srv
+	return h
 }
 
 func newHarnessWith(t *testing.T, gated bool) *harness {
@@ -395,7 +422,7 @@ func newHarnessWith(t *testing.T, gated bool) *harness {
 	h := &harness{
 		st: st, gw: gw, inv: inv, tok: tok, clk: clk,
 		mnt:    newFakeMaintenance(),
-		syn:    newFakeSynAck(),
+		syn:    newFakeSynAck(clk),
 		fwd:    forward.New(st, clk.get, policy.ModeTelemetryOnly),
 		bus:    NewBus(),
 		tokens: map[Role]string{},
