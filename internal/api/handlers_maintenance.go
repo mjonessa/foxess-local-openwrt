@@ -62,6 +62,7 @@ func (s *Server) writeMaintenance(w http.ResponseWriter) {
 func (s *Server) openMaintWindow(d time.Duration, actor string, capture bool) (started bool, err error) {
 	s.winMu.Lock()
 	defer s.winMu.Unlock()
+	s.clearExpiredClaim("maint", s.maint.Active())
 	started, err = s.capStart("maint", capture)
 	if err != nil {
 		return false, err

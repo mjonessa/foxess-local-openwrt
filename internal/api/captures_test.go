@@ -125,3 +125,33 @@ func TestCaptureSweepTickRespectsOtherClaim(t *testing.T) {
 		}
 	})
 }
+
+// TestReopenAfterExpiryDropsStaleClaim: an expired window's recording
+// claim must not survive into a reopened window: capture:false on the
+// reopen records nothing, while a still-active window's claim survives.
+func TestReopenAfterExpiryDropsStaleClaim(t *testing.T) {
+	h := newHarnessCap(t)
+	openCaptureWindow(t, h, "/api/v1/synthetic-ack", "1s")
+	if !h.cap.Active() {
+		t.Fatal("the window did not start recording")
+	}
+	h.clk.advance(2 * time.Second) // expired; no read yet
+	rr := h.do(t, httpPost, "/api/v1/synthetic-ack", RoleInstaller,
+		map[string]any{durationField: "1s"})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("reopen: %d %s", rr.Code, rr.Body.String())
+	}
+	if h.cap.Active() {
+		t.Fatal("an expired window's claim survived the reopen")
+	}
+	// A still-active window's claim survives a reopen without capture.
+	openCaptureWindow(t, h, pathMaintenance, windowDuration)
+	rr = h.do(t, httpPost, pathMaintenance, RoleInstaller,
+		map[string]any{durationField: windowDuration})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("re-arm: %d %s", rr.Code, rr.Body.String())
+	}
+	if !h.cap.Active() {
+		t.Fatal("re-arming without capture cut a live recording")
+	}
+}

@@ -43,6 +43,7 @@ func WithSynAck(w SynAckWindow) ServerOption {
 func (s *Server) openSynWindow(d time.Duration, actor string, capture bool) (started bool, err error) {
 	s.winMu.Lock()
 	defer s.winMu.Unlock()
+	s.clearExpiredClaim("syn", s.syn.Active())
 	started, err = s.capStart("syn", capture)
 	if err != nil {
 		return false, err

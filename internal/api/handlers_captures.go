@@ -53,6 +53,17 @@ func (w *capWants) wanted(which string) bool {
 
 func (w *capWants) any() bool { return w.maint || w.syn }
 
+// clearExpiredClaim drops a window's recording claim when its window is
+// no longer active: an expired claim must not survive into a reopened
+// window, which the post-open sweep would see as active and keep
+// recording for despite capture:false. A still-active window's claim
+// survives. Callers hold winMu.
+func (s *Server) clearExpiredClaim(which string, active bool) {
+	if s.capWant.wanted(which) && !active {
+		s.capClear(which)
+	}
+}
+
 // capStart ensures recording runs while want is set; started reports
 // whether this call started the capturer, so a failed window open can
 // roll the claim back. A second window asking for the same recording
