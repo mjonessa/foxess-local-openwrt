@@ -175,6 +175,11 @@ type Service struct {
 	flows  map[string]*flow
 	active string // connID currently registered with the gateway
 
+	// synUntil / synOpenedAt bound the synthetic-ACK window (synack.go):
+	// zero means closed. Guarded by mu.
+	synUntil    time.Time
+	synOpenedAt time.Time
+
 	// actMu serialises the choice of the active flow with its
 	// registration (gw.SetFlow runs outside mu: a flushed command
 	// injects through the service)
@@ -929,7 +934,7 @@ func (s *Service) onDataS2C(connID string, fl *flow, data []byte) hooks.Result {
 			if dropReason == "" {
 				dropReason = v.Reason
 			}
-			s.noteDrop(connID, fl, posture, v.Reason, now)
+			s.noteDropped(connID, fl, posture, v.Reason, kind, f, now)
 		}
 		s.st.RecordFrame(rec)
 		s.observeFirmwareTask(connID, kind, f.Payload, rec.Decision)

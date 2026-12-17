@@ -19,6 +19,7 @@ import (
 	"foxesslocal/internal/device"
 	"foxesslocal/internal/forward"
 	"foxesslocal/internal/frame"
+	"foxesslocal/internal/framesvc"
 	"foxesslocal/internal/gateway"
 	"foxesslocal/internal/policy"
 	"foxesslocal/internal/store"
@@ -227,6 +228,58 @@ type fakeMaintenance struct {
 	base    string
 }
 
+// fakeSynAck is the synthetic-ack seam's test double (production wires
+// *framesvc.Service). It enforces the same duration cap as the service,
+// so the handler's error mapping is exercised here too.
+type fakeSynAck struct {
+	mu        sync.Mutex
+	opened    bool
+	openedAt  time.Time
+	expiresAt time.Time
+}
+
+func newFakeSynAck() *fakeSynAck { return &fakeSynAck{} }
+
+func (f *fakeSynAck) Open(d time.Duration, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if d <= 0 || d > 15*time.Minute {
+		return framesvc.ErrSynAckTooLong
+	}
+	f.opened = true
+	f.openedAt = testBase
+	f.expiresAt = testBase.Add(d)
+	return nil
+}
+
+func (f *fakeSynAck) Close(_ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.opened {
+		return framesvc.ErrSynAckNotActive
+	}
+	f.opened = false
+	return nil
+}
+
+func (f *fakeSynAck) Active() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.opened
+}
+
+func (f *fakeSynAck) OpenedAt() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.openedAt
+}
+
+func (f *fakeSynAck) ExpiresAt() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.expiresAt
+}
+
 func newFakeMaintenance() *fakeMaintenance {
 	return &fakeMaintenance{base: "telemetry_only"}
 }
@@ -292,6 +345,7 @@ type harness struct {
 	gw  *gateway.Gateway
 	inv *fakeInverter
 	mnt *fakeMaintenance
+	syn *fakeSynAck
 	tok *TokenStore
 	fwd *forward.State
 	bus *Bus
@@ -341,6 +395,7 @@ func newHarnessWith(t *testing.T, gated bool) *harness {
 	h := &harness{
 		st: st, gw: gw, inv: inv, tok: tok, clk: clk,
 		mnt:    newFakeMaintenance(),
+		syn:    newFakeSynAck(),
 		fwd:    forward.New(st, clk.get, policy.ModeTelemetryOnly),
 		bus:    NewBus(),
 		tokens: map[Role]string{},
@@ -355,7 +410,7 @@ func newHarnessWith(t *testing.T, gated bool) *harness {
 	// New's dev defaults carry PublicReadOnly: true (the config default,
 	// spec §5.5) — tests that exercise the 401 auth path flip the field
 	// off on h.srv.
-	h.srv = New(st, gw, h.mnt, tok, h.fwd, h.bus, clk.get)
+	h.srv = New(st, gw, h.mnt, tok, h.fwd, h.bus, clk.get, WithSynAck(h.syn))
 	h.h = h.srv
 	return h
 }

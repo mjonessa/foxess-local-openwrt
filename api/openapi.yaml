@@ -1625,6 +1625,96 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /synthetic-ack:
+    get:
+      tags: [Maintenance]
+      operationId: getSyntheticAck
+      summary: Synthetic-ACK window state
+      description: |
+        The recon window that echoes dropped telemetry-mode writes to the
+        cloud so a push sequence's later blocks reach the wire for
+        capture. Process-local; nothing flows toward the inverter while it
+        is open, but the cloud is told writes applied that never reached
+        the device — open it only for as long as the capture needs.
+      x-required-role: read-only
+      responses:
+        '200':
+          description: Window state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyntheticAckState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+    post:
+      tags: [Maintenance]
+      operationId: openSyntheticAck
+      summary: Open (or re-arm) the synthetic-ACK window
+      description: |
+        `duration` is required (e.g. "5m"), capped at 15 min per call
+        (over the cap → `400`); an absent body never opens the window.
+        `capture: true` records the window's traffic byte-exact, like a
+        maintenance window's capture. While open, every dropped
+        telemetry-mode Modbus write draws its six-byte echo toward the
+        cloud plus an audit row (`synthetic-ack`); the drop toward the
+        inverter stands either way.
+      x-required-role: installer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                duration:
+                  type: string
+                  description: 'Go duration string, e.g. "5m"; required.'
+                capture:
+                  type: boolean
+                  default: false
+                  description: Record the window's traffic byte-exact (as /captures).
+      responses:
+        '200':
+          description: Window state (opened or re-armed)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyntheticAckState'
+        '400':
+          description: 'Missing/invalid duration or over the 15 min cap — `code: invalid_value`, field `duration`'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+    delete:
+      tags: [Maintenance]
+      operationId: closeSyntheticAck
+      summary: Close the synthetic-ACK window
+      description: Dropped writes draw silence again immediately.
+      x-required-role: installer
+      responses:
+        '200':
+          description: Window state (closed)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyntheticAckState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '409':
+          description: 'The window is not active (`code: synthetic_ack_not_active`)'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /captures:
     get:
       tags: [Maintenance]
@@ -3179,6 +3269,25 @@ components:
         capturing:
           type: boolean
           description: The window's traffic is being recorded (opened with `capture`)
+    SyntheticAckState:
+      type: object
+      description: Synthetic-ACK window state (the null fields are set only while active)
+      required: [active, remaining_s, capturing]
+      properties:
+        active:
+          type: boolean
+        opened_at:
+          type: [string, 'null']
+          format: date-time
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+        remaining_s:
+          type: integer
+          description: Seconds until expiry (0 while inactive)
+        capturing:
+          type: boolean
+          description: The window's traffic is being recorded (opened with `capture`)
     CaptureInfo:
       type: object
       required: [id, started, bytes, connections, capped, active, version]
@@ -3656,6 +3765,8 @@ components:
             - write_budget
             - insufficient_space
             - maintenance_not_active
+            - synthetic_ack_not_active
+            - synthetic_ack_unavailable
             - notify_not_configured
             - scan_running
             - scan_unavailable

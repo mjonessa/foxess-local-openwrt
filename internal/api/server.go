@@ -138,6 +138,8 @@ type Server struct {
 	st    *store.Store
 	gw    *gateway.Gateway
 	maint MaintenanceState
+	// syn is the synthetic-ACK window seam (WithSynAck; nil: not offered)
+	syn   SynAckWindow
 	tok   *TokenStore
 	fwd   ForwardModeState
 	bus   *Bus
@@ -249,9 +251,7 @@ func New(st *store.Store, gw *gateway.Gateway, maint MaintenanceState, tok *Toke
 	s.handle(mux, "PUT /api/v1/forward-mode", s.protect(RoleInstaller, s.handlePutForwardMode))
 	s.handle(mux, "GET /api/v1/audit", s.protect(RoleReadOnly, s.handleAudit))
 	s.handle(mux, "GET /api/v1/messages", s.protect(RoleExpert, s.handleMessages))
-	s.handle(mux, "GET /api/v1/maintenance", s.protect(RoleReadOnly, s.handleMaintenanceGet))
-	s.handle(mux, "POST /api/v1/maintenance", s.protect(RoleInstaller, s.handleMaintenanceOpen))
-	s.handle(mux, "DELETE /api/v1/maintenance", s.protect(RoleInstaller, s.handleMaintenanceClose))
+	s.registerWindowRoutes(mux)
 	s.handle(mux, "GET /api/v1/config", s.protectDashboard(s.handleConfig))
 	s.handle(mux, "GET /api/v1/config/tokens", s.protect(RoleInstaller, s.handleTokenList))
 	s.handle(mux, "POST /api/v1/config/tokens", s.protect(RoleInstaller, s.handleTokenCreate))
@@ -401,6 +401,19 @@ func handleSpec(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/yaml")
 	w.Header().Set("Cache-Control", "no-cache")
 	_, _ = w.Write(apispec.OpenAPI)
+}
+
+// registerWindowRoutes registers the two window control planes: the
+// maintenance window (unfettered pass-through) and the synthetic-ACK
+// recon window (echoes dropped writes toward the cloud). Both are
+// read-only to look at, installer-gated to open and close.
+func (s *Server) registerWindowRoutes(mux *http.ServeMux) {
+	s.handle(mux, "GET /api/v1/maintenance", s.protect(RoleReadOnly, s.handleMaintenanceGet))
+	s.handle(mux, "POST /api/v1/maintenance", s.protect(RoleInstaller, s.handleMaintenanceOpen))
+	s.handle(mux, "DELETE /api/v1/maintenance", s.protect(RoleInstaller, s.handleMaintenanceClose))
+	s.handle(mux, "GET /api/v1/synthetic-ack", s.protect(RoleReadOnly, s.handleSynAckGet))
+	s.handle(mux, "POST /api/v1/synthetic-ack", s.protect(RoleInstaller, s.handleSynAckOpen))
+	s.handle(mux, "DELETE /api/v1/synthetic-ack", s.protect(RoleInstaller, s.handleSynAckClose))
 }
 
 // handle registers one route and records its pattern.

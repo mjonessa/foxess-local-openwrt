@@ -20,6 +20,18 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+### Added
+
+- Synthetic-ACK recon window (`POST /api/v1/synthetic-ack`, installer-
+  gated, duration required, 15 min cap per call): while open, a
+  telemetry-mode write the gate drops also draws its six-byte echo
+  toward the cloud, so the cloud's push sequence continues past the
+  drop and its later blocks (window params, mirrors) reach the wire for
+  capture — optionally recorded byte-exact, like a maintenance window
+  (`capture: true`). Nothing flows toward the inverter; every echo is
+  audit-marked (`synthetic-ack`). The cloud is told the write applied
+  when it did not: open only for as long as the capture needs.
+
 ## [v0.8.0] - 2026-12-16
 
 ### Added
