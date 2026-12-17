@@ -141,6 +141,13 @@ func TestReopenAfterExpiryDropsStaleClaim(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("reopen: %d %s", rr.Code, rr.Body.String())
 	}
+	var view struct {
+		Capturing bool `json:"capturing"`
+	}
+	decode(t, h.do(t, httpGet, "/api/v1/synthetic-ack", RoleReadOnly, nil), &view)
+	if view.Capturing {
+		t.Fatal("the reopened window reports capturing without a request")
+	}
 	if h.cap.Active() {
 		t.Fatal("an expired window's claim survived the reopen")
 	}
