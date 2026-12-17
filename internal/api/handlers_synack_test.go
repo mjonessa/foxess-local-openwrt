@@ -132,7 +132,7 @@ func TestSynAckCaptureLifecycle(t *testing.T) {
 	h := newHarnessCap(t)
 	// maintenance opens with capture: the recording belongs to it
 	rr := h.do(t, httpPost, "/api/v1/maintenance", RoleInstaller,
-		map[string]any{durationField: "30m", captureField: true})
+		map[string]any{durationField: windowDuration, captureField: true})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("POST /maintenance: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
 	}

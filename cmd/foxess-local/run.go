@@ -737,11 +737,11 @@ func (h *handle) Start(ctx context.Context) {
 	go h.live.Run(ctx, livenessTick)
 	go h.diskGuard().Run(ctx)
 	if h.apiSrv != nil {
-		go h.apiSrv.RunOverrides(ctx)  // clears an ended schedule override (D-029)
-		go h.apiSrv.RunActiveMode(ctx) // "Running now" follows a window's start / end
+		go h.apiSrv.RunOverrides(ctx)    // clears an ended schedule override (D-029)
+		go h.apiSrv.RunActiveMode(ctx)   // "Running now" follows a window's start / end
+		go h.apiSrv.RunCaptureSweep(ctx) // an expired window ends its recording without reads
 	}
 	h.startNotify(ctx)
-	h.startCaptures(ctx)
 	h.startFirmware(ctx)
 	h.seedEnergy()
 	if h.upd != nil {

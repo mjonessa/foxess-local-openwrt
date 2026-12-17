@@ -2,9 +2,11 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"foxesslocal/internal/wincap"
 )
@@ -106,6 +108,29 @@ func (s *Server) sweepWindowCaptures() {
 		s.capWant.maint = false
 	}
 	s.stopCaptureLocked()
+}
+
+// captureSweepPeriod bounds how long an expired window's recording can
+// outlive its deadline when nothing reads either endpoint: the read-
+// triggered sweeps cover every window op, this tick covers the
+// no-reader case.
+const captureSweepPeriod = 5 * time.Second
+
+// RunCaptureSweep ends an expired window's recording claim on a tick,
+// even with no endpoint read: the claim-aware sweep, so a window that
+// still wants the recording keeps it running. The server loop owns it
+// (run.go); synctest-testable like the other Run loops.
+func (s *Server) RunCaptureSweep(ctx context.Context) {
+	t := time.NewTicker(captureSweepPeriod)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.sweepWindowCaptures()
+		}
+	}
 }
 
 // stopCaptureLocked stops the capturer when no window wants it; callers

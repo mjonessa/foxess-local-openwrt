@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"foxesslocal/internal/wincap"
@@ -19,7 +21,7 @@ func TestMaintenanceCapture(t *testing.T) {
 	c := wincap.New(t.TempDir(), 1<<20, func() time.Time { return clk }, "test")
 	h.srv.captures = c
 
-	rec := h.do(t, httpPost, pathMaintenance, RoleInstaller, map[string]any{"duration": "30m", captureField: true})
+	rec := h.do(t, httpPost, pathMaintenance, RoleInstaller, map[string]any{durationField: windowDuration, captureField: true})
 	if rec.Code != http.StatusOK || !c.Active() {
 		t.Fatalf("open with capture: %d %s, active %v", rec.Code, rec.Body.String(), c.Active())
 	}
@@ -58,4 +60,68 @@ func TestMaintenanceCapture(t *testing.T) {
 	if len(list.Items) != 0 {
 		t.Fatalf("after delete: %+v", list)
 	}
+}
+
+// openCaptureWindow opens a window asking for recording; both window
+// endpoints accept {"duration", "capture"}.
+func openCaptureWindow(t *testing.T, h *harness, path, duration string) {
+	t.Helper()
+	rr := h.do(t, httpPost, path, RoleInstaller,
+		map[string]any{durationField: duration, captureField: true})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("open %s: %d %s", path, rr.Code, rr.Body.String())
+	}
+}
+
+// startCaptureSweep runs the tick sweep for the duration of t.
+func startCaptureSweep(t *testing.T, h *harness) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go h.srv.RunCaptureSweep(ctx)
+}
+
+// TestCaptureSweepTickStopsExpiredWindow: a window's recording ends at
+// its deadline even with no endpoint read (the tick sweep).
+func TestCaptureSweepTickStopsExpiredWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarnessCap(t)
+		startCaptureSweep(t, h)
+		openCaptureWindow(t, h, "/api/v1/synthetic-ack", "1s")
+		if !h.cap.Active() {
+			t.Fatal("the window did not start recording")
+		}
+		// The window expires and nothing reads either endpoint: the
+		// tick sweep must end the recording anyway.
+		h.clk.advance(2 * time.Second)
+		time.Sleep(captureSweepPeriod)
+		synctest.Wait()
+		if h.cap.Active() {
+			t.Fatal("an expired window kept recording with no reader")
+		}
+	})
+}
+
+// TestCaptureSweepTickRespectsOtherClaim: a window that still wants the
+// recording keeps the shared capturer running past another's deadline,
+// and closing the last claiming window ends it.
+func TestCaptureSweepTickRespectsOtherClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarnessCap(t)
+		startCaptureSweep(t, h)
+		openCaptureWindow(t, h, pathMaintenance, windowDuration)
+		openCaptureWindow(t, h, "/api/v1/synthetic-ack", "1s")
+		h.clk.advance(2 * time.Second)
+		time.Sleep(captureSweepPeriod)
+		synctest.Wait()
+		if !h.cap.Active() {
+			t.Fatal("the sweep cut the maintenance recording while it still wants it")
+		}
+		if rr := h.do(t, httpDelete, pathMaintenance, RoleInstaller, nil); rr.Code != http.StatusOK {
+			t.Fatalf("close maint: %d %s", rr.Code, rr.Body.String())
+		}
+		if h.cap.Active() {
+			t.Fatal("closing the last claiming window left the capture running")
+		}
+	})
 }

@@ -32,6 +32,14 @@ version; anything else bumps the patch version.
   audit-marked (`synthetic-ack`). The cloud is told the write applied
   when it did not: open only for as long as the capture needs.
 
+### Fixed
+
+- A window's recording ends at its deadline even with no endpoint
+  read: a claim-aware sweep runs on a tick, replacing the command-layer
+  watcher that stopped the shared capturer on every maintenance close
+  or expiry — including while another window still wanted the
+  recording.
+
 ## [v0.8.0] - 2026-12-16
 
 ### Added

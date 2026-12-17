@@ -15,6 +15,10 @@ const durationField = "duration"
 // traffic; the audit kind of a capture download is a separate vocabulary.
 const captureField = "capture"
 
+// windowDuration is a maintenance window length comfortably inside the
+// per-call cap, for tests that open one without caring about its end.
+const windowDuration = "30m"
+
 // maintenanceBody mirrors the spec's MaintenanceState schema.
 type maintenanceBody struct {
 	Active         bool       `json:"active"`
