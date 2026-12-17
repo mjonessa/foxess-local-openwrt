@@ -30,7 +30,9 @@ version; anything else bumps the patch version.
   capture — optionally recorded byte-exact, like a maintenance window
   (`capture: true`). Nothing flows toward the inverter; every echo is
   audit-marked (`synthetic-ack`). The cloud is told the write applied
-  when it did not: open only for as long as the capture needs.
+  when it did not: open only for as long as the capture needs. The
+  Cloud page also gets its control: duration chips, capture toggle,
+  live countdown and close.
 
 ### Fixed
 

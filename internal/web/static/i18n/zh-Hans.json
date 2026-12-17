@@ -844,5 +844,15 @@
   "the inverter refused the change (Modbus exception {code}: {name})": "逆变器拒绝了此更改（Modbus 异常 {code}：{name}）",
   "the inverter refused the change (Modbus exception {code})": "逆变器拒绝了此更改（Modbus 异常 {code}）",
   "part of it was already written; reload to see what the inverter holds": "部分内容已写入；请重新加载以查看逆变器当前的设置",
-  "nothing was changed": "未做任何更改"
+  "nothing was changed": "未做任何更改",
+  "Synthetic-ack window": "合成 ACK 窗口",
+  "Recon: the cloud is told a write applied although the inverter is untouched, so the requests that follow a real write are emitted and captured. Capped at 15 minutes; every open and close is audited. Installer role.": "侦察：告知云端写入已应用，而逆变器实际未被改动，从而使真实写入之后的请求得以发出并被捕获。上限 15 分钟；每次开启和关闭都会记录审计。安装者角色。",
+  "The cloud believes its writes applied; the inverter is untouched. Synthetic successes end at the deadline.": "云端以为其写入已应用；逆变器未被改动。合成成功响应在截止时结束。",
+  "— a byte-exact copy of everything in the window, kept until you delete it": "— 窗口内全部流量的逐字节副本，保留至你删除",
+  "open the synthetic-ack window?": "开启合成 ACK 窗口？",
+  "The cloud is told its write applied although nothing changed on the inverter, so the requests that follow a real write are emitted and captured. Capped at 15 minutes; every open and close is audited.": "告知云端其写入已应用，而逆变器上并未发生任何变化，从而使真实写入之后的请求得以发出并被捕获。上限 15 分钟；每次开启和关闭都会记录审计。",
+  "close the synthetic-ack window?": "关闭合成 ACK 窗口？",
+  "Synthetic successes stop; the cloud's writes are dropped again.": "合成成功响应停止；云端的写入将再次被丢弃。",
+  "synthetic-ack window open (until {time})": "合成 ACK 窗口已开启（至 {time}）",
+  "synthetic-ack window closed": "合成 ACK 窗口已关闭"
 }

@@ -336,6 +336,7 @@ const BODY_SPECS = {
   "meter-comp": { w: "int" },
   forward: { mode: "string" },
   "maint-open": { duration: "string", capture: "bool" },
+  "syn-open": { duration: "string", capture: "bool" },
   tokens: { name: "string", role: "string" },
 };
 
@@ -576,6 +577,10 @@ document.body.addEventListener("htmx:after:request", (e) => {
     toast(body.active
       ? tr("maintenance window open (until {time})", { time: fmtTime(body.expires_at) })
       : tr("maintenance window closed"));
+  } else if (path === API + "/synthetic-ack" && body) {
+    toast(body.active
+      ? tr("synthetic-ack window open (until {time})", { time: fmtTime(body.expires_at) })
+      : tr("synthetic-ack window closed"));
   } else if (path === API + "/update/apply") {
     toast(tr("updating to {to} — the app restarts; this page reloads by itself when it is back", { to: body?.to ?? tr("the new release") }));
   } else if (path === API + "/update/check") {
@@ -631,6 +636,14 @@ const CONFIRMS = {
   maintClose: () => confirmDlg(
     tr("close the maintenance window?"),
     tr("The configured cloud-forwarding mode is restored immediately."),
+    tr("close")),
+  synOpen: () => confirmDlg(
+    tr("open the synthetic-ack window?"),
+    tr("The cloud is told its write applied although nothing changed on the inverter, so the requests that follow a real write are emitted and captured. Capped at 15 minutes; every open and close is audited."),
+    tr("open")),
+  synClose: () => confirmDlg(
+    tr("close the synthetic-ack window?"),
+    tr("Synthetic successes stop; the cloud's writes are dropped again."),
     tr("close")),
   writeOverride: () => confirmDlg(
     tr("enable UNTESTED writes on this inverter?"),
@@ -1133,6 +1146,7 @@ async function render() {
   }
   const seq = ++renderSeq;
   clearInterval(S.maintTimer);
+  clearInterval(S.synTimer);
   markTab();
   if (routeName() !== "dashboard") {
     stopHistTimer();
@@ -3246,10 +3260,22 @@ async function fetchMaintenance() {
   return await resp.json();
 }
 
+async function fetchSynAck() {
+  const resp = await apiFetch("/synthetic-ack");
+  if (resp.status === 401) { gate(tr("the token was rejected — sign in again")); return null; }
+  if (!resp.ok) {
+    const p = await problemOf(resp);
+    return { error: p };
+  }
+  return await resp.json();
+}
+
 async function renderCloud() {
   if (!(await loadState())) return null;
   const m = await fetchMaintenance();
   if (m === null) return null;
+  const sa = await fetchSynAck();
+  if (sa === null) return null;
   let maint;
   if (m.error) {
     maint = `<p class="error">${esc(m.error.code)}: ${esc(m.error.detail ?? m.error.title)}</p>`;
@@ -3268,6 +3294,24 @@ async function renderCloud() {
       <button data-cmd="maint-open" type="submit" class="cmd" data-confirm="maintOpen">${esc(tr("Open window"))}</button>
     </form>`;
   }
+  let syn;
+  if (sa.error) {
+    syn = `<p class="error">${esc(sa.error.code)}: ${esc(sa.error.detail ?? sa.error.title)}</p>`;
+  } else if (sa.active) {
+    syn = `<div class="countdown"><span id="syn-remaining" class="hero num" data-expires="${esc(sa.expires_at)}">${Math.floor(sa.remaining_s / 60)}:${String(sa.remaining_s % 60).padStart(2, "0")}</span><span class="muted">${esc(tr("remaining · until {time}", { time: fmtTime(sa.expires_at) }))}</span></div>
+      <p class="note warn">${esc(tr("The cloud believes its writes applied; the inverter is untouched. Synthetic successes end at the deadline."))}</p>
+      ${sa.capturing ? `<p class="note">${esc(tr("Recording this window's traffic (see Captures below)."))}</p>` : ""}
+      <button type="button" class="cmd danger" data-cmd="syn-close" data-confirm="synClose" hx-delete="${API}/synthetic-ack" hx-swap="none">${esc(tr("Close window now"))}</button>`;
+  } else {
+    syn = `<p class="small">${esc(tr("Recon: the cloud is told a write applied although the inverter is untouched, so the requests that follow a real write are emitted and captured. Capped at 15 minutes; every open and close is audited. Installer role."))}</p>
+    <form data-cmd="syn-open" hx-post="${API}/synthetic-ack" hx-encoding="json" hx-swap="none">
+      <div class="chips" role="radiogroup" aria-label="${esc(tr("Duration"))}">
+        ${["5m", "10m", "15m"].map((d) => `<label class="chipradio"><input type="radio" name="duration" value="${d}" ${d === "10m" ? "checked" : ""}><span>${d}</span></label>`).join("")}
+      </div>
+      <label class="row"><input type="checkbox" name="capture"> <span>${esc(tr("Record the traffic"))} <span class="muted small">${esc(tr("— a byte-exact copy of everything in the window, kept until you delete it"))}</span></span></label>
+      <button data-cmd="syn-open" type="submit" class="cmd" data-confirm="synOpen">${esc(tr("Open window"))}</button>
+    </form>`;
+  }
   const [caps, fws] = await Promise.all([fetchCaptures(), fetchFirmware()]);
   return `
   ${pageHead(tr("FoxESS cloud"), esc(tr("How much of the FoxESS cloud this inverter may talk to.")))}
@@ -3276,6 +3320,10 @@ async function renderCloud() {
     <article class="panel">
       <div class="card-head"><h3>${esc(tr("Maintenance window"))}</h3><span class="chip ${m.active ? "warn" : "muted"}">${esc(m.active ? tr("open") : tr("closed"))}</span></div>
       ${maint}
+    </article>
+    <article class="panel">
+      <div class="card-head"><h3>${esc(tr("Synthetic-ack window"))}</h3><span class="chip ${sa.active ? "warn" : "muted"}">${esc(sa.active ? tr("open") : tr("closed"))}</span></div>
+      ${syn}
     </article>
     ${fws === null ? "" : firmwarePanel(fws)}
     ${caps === null ? "" : capturesPanel(caps)}
@@ -3380,16 +3428,18 @@ async function firmwareDelete(id) {
   render();
 }
 
-// live countdown for an open window
+// live countdown for an open window (maintenance and synthetic-ack)
 function afterCloud() {
-  const el = byId("maint-remaining");
-  if (!el) return;
-  const end = new Date(el.dataset.expires).getTime();
-  S.maintTimer = setInterval(() => {
-    const s = Math.max(0, Math.round((end - Date.now()) / 1000));
-    el.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
-    if (s === 0) { clearInterval(S.maintTimer); render(); }
-  }, 1000);
+  for (const [id, key] of [["maint-remaining", "maintTimer"], ["syn-remaining", "synTimer"]]) {
+    const el = byId(id);
+    if (!el) continue;
+    const end = new Date(el.dataset.expires).getTime();
+    S[key] = setInterval(() => {
+      const s = Math.max(0, Math.round((end - Date.now()) / 1000));
+      el.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+      if (s === 0) { clearInterval(S[key]); render(); }
+    }, 1000);
+  }
 }
 
 // ---------- frame messages ----------

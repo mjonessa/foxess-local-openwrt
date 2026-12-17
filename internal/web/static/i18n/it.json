@@ -844,5 +844,15 @@
   "the inverter refused the change (Modbus exception {code}: {name})": "l'inverter ha rifiutato la modifica (eccezione Modbus {code}: {name})",
   "the inverter refused the change (Modbus exception {code})": "l'inverter ha rifiutato la modifica (eccezione Modbus {code})",
   "part of it was already written; reload to see what the inverter holds": "una parte è già stata scritta; ricarica per vedere cosa contiene l'inverter",
-  "nothing was changed": "non è stato modificato nulla"
+  "nothing was changed": "non è stato modificato nulla",
+  "Synthetic-ack window": "Finestra synthetic-ack",
+  "Recon: the cloud is told a write applied although the inverter is untouched, so the requests that follow a real write are emitted and captured. Capped at 15 minutes; every open and close is audited. Installer role.": "Recon: al cloud viene detto che una scrittura è stata applicata anche se l'inverter è intatto, così le richieste successive a una scrittura reale vengono emesse e catturate. Massimo 15 minuti; ogni apertura e chiusura è registrata. Ruolo installer.",
+  "The cloud believes its writes applied; the inverter is untouched. Synthetic successes end at the deadline.": "Il cloud crede che le sue scritture siano state applicate; l'inverter resta intatto. I successi sintetici terminano alla scadenza.",
+  "— a byte-exact copy of everything in the window, kept until you delete it": "— una copia byte-per-byte di tutto ciò che passa nella finestra, conservata finché non la elimini",
+  "open the synthetic-ack window?": "aprire la finestra synthetic-ack?",
+  "The cloud is told its write applied although nothing changed on the inverter, so the requests that follow a real write are emitted and captured. Capped at 15 minutes; every open and close is audited.": "Al cloud viene detto che la sua scrittura è stata applicata anche se sull'inverter non è cambiato nulla, così le richieste successive a una scrittura reale vengono emesse e catturate. Massimo 15 minuti; ogni apertura e chiusura è registrata.",
+  "close the synthetic-ack window?": "chiudere la finestra synthetic-ack?",
+  "Synthetic successes stop; the cloud's writes are dropped again.": "I successi sintetici terminano; le scritture del cloud sono di nuovo scartate.",
+  "synthetic-ack window open (until {time})": "finestra synthetic-ack aperta (fino alle {time})",
+  "synthetic-ack window closed": "finestra synthetic-ack chiusa"
 }
