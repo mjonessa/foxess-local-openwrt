@@ -633,24 +633,39 @@ exposes 16 slots (`segmented_time_mode1/2`) — slots 9–16 have no distinct
 wire location observed; treat the 48010 table (8 groups) as the canonical
 surface.
 
-**Effective data window of the ×80 push (2026-12-18 capture).** The fn10
-×80 push whose header Addr is 48010 carries its eight group rows at device
-registers 48020+10k, one group above the header address: verified against
-the gateway `registers` read-back at 2026-12-18T06:09Z (row contents match
-48020–48029 … 48060–48069, not 48010–48019 … 48050–48059). Whether the
-header address counts a ten-register preamble absent from the payload, or
-the two address bases differ, is open (§8). The cloud `scheduler/status`
-reports `supportTimeSlot: 96` — fifteen-minute granularity over 24 h —
-consistent with the eight-group × twelve-block layout.
+**Address bases of the ×80 push (2026-12-18 capture).** The fn10 ×80 push
+whose header Addr is 48010 carries its eight group rows at payload offsets
+10k (u16 BE). The device showed two layouts around the day's delivered
+writes: before them, a read of 48010×80 returned a ten-register preamble at
+48010–48019 with the groups at 48020+10k (06:09:46Z read-back); after the
+11:45–11:47Z delivered writes, the same read returns the groups at
+48010+10k (11:53:10Z read-back, every sampled register consistent).
+Hypothesis (one observation pair, §8): the inverter applies the payload at
+the header address, shifting every group one row left of the device's
+pre-write numbering. The pre-write block's leading ten registers are a
+disabled placeholder row, recovered from the 06:09:46Z c2s frame (3-byte
+header + eight rows: [0,0,0,1,25610,10,0,0,1,2] then the seven groups);
+the cloud payload instead carries eight groups with trailing placeholders.
+Whether the placeholder returns after a reboot, and which numbering the
+scheduler runtime uses pre-write, remain open (§8). Consequence while unresolved:
+state derived from recorded registers assumes the post-write layout, so a
+gateway that has never received a delivered write would show the schedule
+shifted by one group. The cloud `scheduler/status` reports
+`supportTimeSlot: 96` — fifteen-minute granularity over 24 h — consistent
+with the eight-group × twelve-block layout.
 
-**Push reconstruction under dropped writes (2026-12-18, telemetry mode).**
+**Push reconstruction (2026-12-18; telemetry-mode and maintenance-window captures).**
 Five consumer-app saves, each recorded as a full burst (48010 ×80, six or
 seven ×50 window blocks, eleven ×80 mirrors): every push equals the frozen device-
 mirror baseline plus only the fields of that one save — later pushes revert
 earlier saves' fields (backup action at 18:10 carried, gone at 18:12; 9310 W
 at 18:12, gone at 18:14). The mirror never moves while writes drop, so the
-reversion is expected under telemetry mode; in full mode the mirror would
-advance with each accepted write and pushes should accumulate — untested.
+reversion is expected under telemetry mode. Confirmed live (maintenance
+window, 2026-12-18, three saves): a two-window single save carried both
+fields; the following save, submitting only a third window's limit, still
+carried the first save's fields forward — the mirror advances with each
+delivered write and pushes accumulate. A final revert save restored the
+baseline faithfully, and no ghost value reappeared in any live push.
 Field fidelity: five of the six edits in the 18:09–18:13 sessions rode the
 wire (after-action on a charging row → 3; charge power 9310; charge-from-PV
 off as 57000 r6 → 0; import limit 25000 as the U32 pair r1:r2; export limit
@@ -710,8 +725,9 @@ observation only.
       the cloud ×80 push for an edited force-discharge window carried
       fdpwr=4250 W at payload r46 (device 48066 under the §7 offset); two
       independent decoders agree (mon150 and the gateway `frames.decoded`
-      base64, u16 BE), while the device holds 10500 W at 48066, the app
-      form shows 10500, and 4250 appears nowhere in the consumer app, the
+      base64, u16 BE), while the device held 10500 W at 48066 (pre-write
+      layout; 48056 post-write), the app form showed 10500, and 4250
+      appeared nowhere in the consumer app, the
       installer settings registry (692-key probe: only `k121__grid_code`
       valid) or any device register. Origin open: a stale value in the
       cloud's internal schedule store from an earlier write path that
@@ -744,6 +760,24 @@ observation only.
       by the gateway registers read-back). Optional probe left undone:
       an FD-row label cycle (Backup/Self-use/Feed-in on the discharging
       window) would show whether feed-in rides as 3 there too.
+- [ ] Schedule-table placeholder row: recovered contents
+      [0,0,0,1,25610,10,0,0,1,2] (disabled, 100:10 SoC, 10% target) from
+      the 06:09:46Z c2s 163 B frame; the live registers snapshot that held
+      it was overwritten by the 11:53:10Z read-back (upsert by addr).
+      Open: does the placeholder return after a reboot, and which numbering
+      (placeholder-inclusive or the cloud's) does the scheduler runtime use
+      on a device that has never taken a delivered write?
+      (See §7 address-bases note.)
+- [ ] Runtime numbering edge: if the inverter's write handler applies the
+      x80 payload at 48010+ while its scheduler runtime still reads the
+      placeholder-inclusive 48020+ region, delivered writes would leave the
+      device running a one-row-shifted schedule; post-write read/write
+      agreement suggests consistency, but runtime behavior is untested.
+- [ ] After-cutoff action field: the app edits it and the wire carries a
+      collapsed enum (standby=1, every other observed label=3), but the
+      cloud API shape is unobserved (scheduler/get never answered) and the
+      sim/integration contract has no field for it. Flagged, not
+      implemented.
 - [ ] Grid-charge-disable flag register (ChargingTime group; ask owner to
       dump the installer ChargingTime JSON).
 - [ ] Limit-rounding step (set e.g. export 4973 → observe device rewrite).
