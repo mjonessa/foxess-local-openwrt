@@ -38,6 +38,7 @@ import (
 	"foxesslocal/internal/config"
 	"foxesslocal/internal/forward"
 	"foxesslocal/internal/frame"
+	"foxesslocal/internal/framesvc"
 	"foxesslocal/internal/fwstore"
 	"foxesslocal/internal/gateway"
 	"foxesslocal/internal/mcp"
@@ -558,7 +559,8 @@ func runServerLoops(ctx context.Context, h *api.Server) {
 // demoSynAck is the minimal synthetic-ack window for the demo server:
 // the production seam lives in framesvc; devui only needs the UI surface
 // to open, count down and close. Duration rules mirror framesvc: positive
-// and within the 15-minute cap.
+// and within the 15-minute cap, and rejections carry the same sentinels so
+// the API handlers map them to 400/409 instead of 500.
 type demoSynAck struct {
 	mu        sync.Mutex
 	opened    bool
@@ -573,7 +575,7 @@ func (d *demoSynAck) Open(dur time.Duration, _ string) error {
 		return errors.New("devui: synthetic-ack duration must be positive")
 	}
 	if dur > 15*time.Minute {
-		return errors.New("devui: synthetic-ack window over the cap")
+		return framesvc.ErrSynAckTooLong
 	}
 	d.opened = true
 	d.openedAt = time.Now()
@@ -585,7 +587,7 @@ func (d *demoSynAck) Close(string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.opened || !time.Now().Before(d.expiresAt) {
-		return errors.New("devui: synthetic-ack not active")
+		return framesvc.ErrSynAckNotActive
 	}
 	d.opened = false
 	return nil
