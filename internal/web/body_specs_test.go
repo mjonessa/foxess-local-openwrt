@@ -40,6 +40,7 @@ func TestBodySpecsCoverJSONForms(t *testing.T) {
 	for _, m := range specKeys.FindAllStringSubmatch(block[1], -1) {
 		specced[m[1]] = true
 	}
+	seen := map[string]bool{}
 	for _, tag := range jsonFormTag.FindAllString(src, -1) {
 		if regexp.MustCompile(`hx-vals=`).MatchString(tag) {
 			continue // static JSON body: htmx parses hx-vals itself
@@ -48,9 +49,15 @@ func TestBodySpecsCoverJSONForms(t *testing.T) {
 		if m == nil || strings.HasPrefix(m[1], "${") {
 			continue // no command id, or a template placeholder: not statically resolvable
 		}
+		seen[m[1]] = true
 		if m[1] == "schedule" || specced[m[1]] {
 			continue
 		}
 		t.Errorf("data-cmd %q posts hx-encoding=json but BODY_SPECS has no entry (jsonBody would fall back to URL-encoded)", m[1])
+	}
+	for _, want := range []string{"maint-open", "syn-open"} {
+		if !seen[want] {
+			t.Fatalf("the scan never saw a tag for %q: templates or the tag regex changed, so this guard would pass vacuously", want)
+		}
 	}
 }
