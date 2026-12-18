@@ -633,6 +633,48 @@ exposes 16 slots (`segmented_time_mode1/2`) — slots 9–16 have no distinct
 wire location observed; treat the 48010 table (8 groups) as the canonical
 surface.
 
+**Effective data window of the ×80 push (2026-12-18 capture).** The fn10
+×80 push whose header Addr is 48010 carries its eight group rows at device
+registers 48020+10k, one group above the header address: verified against
+the gateway `registers` read-back at 2026-12-18T06:09Z (row contents match
+48020–48029 … 48060–48069, not 48010–48019 … 48050–48059). Whether the
+header address counts a ten-register preamble absent from the payload, or
+the two address bases differ, is open (§8). The cloud `scheduler/status`
+reports `supportTimeSlot: 96` — fifteen-minute granularity over 24 h —
+consistent with the eight-group × twelve-block layout.
+
+**Push reconstruction under dropped writes (2026-12-18, telemetry mode).**
+Five consumer-app saves, each recorded as a full burst (48010 ×80, six or
+seven ×50 window blocks, eleven ×80 mirrors): every push equals the frozen device-
+mirror baseline plus only the fields of that one save — later pushes revert
+earlier saves' fields (backup action at 18:10 carried, gone at 18:12; 9310 W
+at 18:12, gone at 18:14). The mirror never moves while writes drop, so the
+reversion is expected under telemetry mode; in full mode the mirror would
+advance with each accepted write and pushes should accumulate — untested.
+Field fidelity: five of the six edits in the 18:09–18:13 sessions rode the
+wire (after-action on a charging row → 3; charge power 9310; charge-from-PV
+off as 57000 r6 → 0; import limit 25000 as the U32 pair r1:r2; export limit
+99633 as the U32 pair r3:r4, high word unchanged at 1); the sixth — the
+18:13 charge-from-grid off (row power stayed 10500 rather than an off value,
+and no small write followed) — showed no visible change in that save.
+Separately, the 17:50 feed-in action, from an earlier session, likewise
+showed no visible change (row4 after-code stayed at baseline 3; see Test 1
+below for why that is consistent with the edit having been carried). Test 1 (2026-12-18, four isolated saves on the charging row from a standby
+baseline) settles the enum: Backup and Self-use both submit code 3, Standby
+submits 1, and a lone charge-from-grid-off submits power 0; whether the 18:13 bundling masked it or the app missed
+it is undetermined. The observed wire enum for after-cutoff is only
+{1, 3}: every non-standby action collapses to 3, so the 18:09 backup edit
+and (per §8) the 17:50 feed-in edit are consistent with having been carried
+as 3 — invisible against a baseline of 3 — while Backup-on-wire is
+indistinguishable from Self-use. Whether the device distinguishes them at
+runtime, or the app collapses, is open. The ×50 block selection wavers with
+the same signal: the 15000 block (group 1) appears exactly when group-1's
+after-code differs from the mirror baseline; bursts submitting baseline
+after-codes omit it. Its r3 wavers independently of row0's code (the Backup
+saves carry 3, the Self-use save 1): possibly a finer action code that row0
+collapses, or fill noise — §5 marks this family unresolved; recorded as an
+observation only.
+
 ## 8. Open items
 
 - [x] Induced config capture (2026-11-05, 7 operations): §5 command map
@@ -664,6 +706,44 @@ surface.
       how it differs from 7 (PV curtailment? the export limit 0 in its
       57000 block?), and whether other VPPs use it. Compare a mode-9 and a
       mode-7 window on the same site with PV up.
+- [ ] Ghost discharge power in the cloud schedule store (2026-12-18):
+      the cloud ×80 push for an edited force-discharge window carried
+      fdpwr=4250 W at payload r46 (device 48066 under the §7 offset); two
+      independent decoders agree (mon150 and the gateway `frames.decoded`
+      base64, u16 BE), while the device holds 10500 W at 48066, the app
+      form shows 10500, and 4250 appears nowhere in the consumer app, the
+      installer settings registry (692-key probe: only `k121__grid_code`
+      valid) or any device register. Origin open: a stale value in the
+      cloud's internal schedule store from an earlier write path that
+      never surfaced in a UI, or a transient app-side dirty value
+      submitted once at the 15:09 save (the "re-pushed on every save"
+      reading is falsified by the three-push comparison below).
+      Consequence if real: in full mode that window discharges at 4250 W, not the
+      displayed 10500 W. Three-push comparison (2026-12-18, telemetry
+      mode; all drops recorded in `frames`): the 15:09 standby edit
+      pushed {fdpwr=4250, after=1} — after matches the edit, power is
+      the ghost (form and device both 10500); the 17:49 no-change save
+      pushed the current state {10500, after=3} clean; the 17:50
+      feed-in-priority edit pushed {10500, after=3} — the pre-edit
+      state, and no second 48010 write follows through 06:52:30Z; under
+      Test 1's collapsed after-code enum ({1, 3} only) that is consistent
+      with the edit having been carried as 3, equal to the baseline. The ghost
+      therefore appeared exactly once; a change-save has not yet
+      faithfully carried an edit on the wire. Hypotheses, unseparated:
+      the cloud reconstructs the push table from a pre-edit mirror (a
+      race in the read-modify-write), or the app's Confirm submitted a
+      plain save without the edit (a no-change save also triggers a
+      push, so the burst shape alone cannot distinguish them).
+      Next: ask whether the app confirmed the 17:50 save (the clean
+      discriminator); the list row is weaker evidence than it looks —
+      if the list initializes from a device mirror, Self-use there is
+      not proof against store-side persistence, since telemetry mode
+      never moves the device. One further change-save, watched on the
+      wire, remains decisive. A raw-register
+      read adds nothing (the device side is already attested at 48066
+      by the gateway registers read-back). Optional probe left undone:
+      an FD-row label cycle (Backup/Self-use/Feed-in on the discharging
+      window) would show whether feed-in rides as 3 there too.
 - [ ] Grid-charge-disable flag register (ChargingTime group; ask owner to
       dump the installer ChargingTime JSON).
 - [ ] Limit-rounding step (set e.g. export 4973 → observe device rewrite).
