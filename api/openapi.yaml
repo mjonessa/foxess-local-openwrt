@@ -2936,13 +2936,6 @@ components:
           minimum: 0
           maximum: 10500
           description: The force window's power (W). Force modes only (required there).
-        import_limit_w:
-          type: integer
-          minimum: 0
-          maximum: 100000
-          description: >-
-            The window's own grid import limit, W (its group's parameter
-            block; 0..100000). Absent keeps what the inverter holds.
         export_limit_w:
           type: integer
           minimum: 0
