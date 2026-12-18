@@ -22,6 +22,10 @@ version; anything else bumps the patch version.
 
 ### Added
 
+- `PUT /schedule` accepts per-window `import_limit_w` (0..100000): the
+  group parameter block's r1:r2, read-modify-written like the export
+  limit; absent keeps what the inverter holds. The Schedule page gets
+  an Import limit field on each window (empty keeps the held value).
 - Synthetic-ACK recon window (`POST /api/v1/synthetic-ack`, installer-
   gated, duration required, 15 min cap per call): while open, a
   telemetry-mode write the gate drops also draws its six-byte echo

@@ -29,19 +29,24 @@ func paramBlock(k int) []RegisterValue {
 	return out
 }
 
-func TestValidateScheduleExportLimit(t *testing.T) {
-	for _, tc := range []struct {
-		v  int
-		ok bool
-	}{{0, true}, {5000, true}, {groupLimitMax, true}, {-1, false}, {groupLimitMax + 1, false}} {
-		c := baseSchedule()
-		setSlot(&c, 3, SlotExportLimit, tc.v)
-		err := validate(c)
-		if tc.ok && err != nil {
-			t.Errorf("export %d: want ok, got %v", tc.v, err)
-		}
-		if !tc.ok && !errors.Is(err, ErrOutOfRange) {
-			t.Errorf("export %d: want ErrOutOfRange, got %v", tc.v, err)
+func TestValidateScheduleLimits(t *testing.T) {
+	for _, f := range []struct {
+		name string
+		slot SlotField
+	}{{"export", SlotExportLimit}, {"import", SlotImportLimit}} {
+		for _, tc := range []struct {
+			v  int
+			ok bool
+		}{{0, true}, {5000, true}, {groupLimitMax, true}, {-1, false}, {groupLimitMax + 1, false}} {
+			c := baseSchedule()
+			setSlot(&c, 3, f.slot, tc.v)
+			err := validate(c)
+			if tc.ok && err != nil {
+				t.Errorf("%s %d: want ok, got %v", f.name, tc.v, err)
+			}
+			if !tc.ok && !errors.Is(err, ErrOutOfRange) {
+				t.Errorf("%s %d: want ErrOutOfRange, got %v", f.name, tc.v, err)
+			}
 		}
 	}
 }
@@ -50,11 +55,13 @@ func TestScheduleReadsGroupParams(t *testing.T) {
 	if n := len(scheduleReads(baseSchedule())); n != 13 {
 		t.Fatalf("no export limit: %d reads, want 13", n)
 	}
-	c := baseSchedule()
-	setSlot(&c, 3, SlotExportLimit, 0)
-	reads := scheduleReads(c)
-	if len(reads) != 14 || reads[13] != (readReq{57100, 50}) {
-		t.Fatalf("group 3 export limit: reads %v, want the 13 then 57100 x50", reads)
+	for _, f := range []SlotField{SlotExportLimit, SlotImportLimit} {
+		c := baseSchedule()
+		setSlot(&c, 3, f, 0)
+		reads := scheduleReads(c)
+		if len(reads) != 14 || reads[13] != (readReq{57100, 50}) {
+			t.Fatalf("group 3 %v limit: reads %v, want the 13 then 57100 x50", f, reads)
+		}
 	}
 }
 

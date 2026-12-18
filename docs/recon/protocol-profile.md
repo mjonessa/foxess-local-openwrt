@@ -648,9 +648,13 @@ header + eight rows: [0,0,0,1,25610,10,0,0,1,2] then the seven groups);
 the cloud payload instead carries eight groups with trailing placeholders.
 Whether the placeholder returns after a reboot, and which numbering the
 scheduler runtime uses pre-write, remain open (§8). Consequence while unresolved:
-state derived from recorded registers assumes the post-write layout, so a
-gateway that has never received a delivered write would show the schedule
-shifted by one group. The cloud `scheduler/status` reports
+KindSchedule is a positional read-modify-write (view and write-back share
+one parse), so operator edits round-trip to the same physical row and the
+shift cancels; what a never-written device shows instead is a phantom slot
+1 (the placeholder rendered as an empty window) and a device eighth group
+sitting beyond the x80 window (48090+, itself inference — nothing was ever
+read there), invisible and unreachable via the gateway while groups 1–7
+edit safely. The cloud `scheduler/status` reports
 `supportTimeSlot: 96` — fifteen-minute granularity over 24 h — consistent
 with the eight-group × twelve-block layout.
 

@@ -491,8 +491,26 @@ func scheduleParamKeys() map[Param]bool {
 			keys[SlotParam(k+1, f)] = true
 		}
 		keys[SlotParam(k+1, SlotExportLimit)] = true
+		keys[SlotParam(k+1, SlotImportLimit)] = true
 	}
 	return keys
+}
+
+// validateLimitParams checks each window limit param's range (C-003).
+func validateLimitParams(c Command) error {
+	for k := range slotCount {
+		if v, ok := c.Params[SlotParam(k+1, SlotExportLimit)]; ok {
+			if err := rangeInt(fmt.Sprintf("%d_export", k+1), v, 0, groupLimitMax); err != nil {
+				return err
+			}
+		}
+		if v, ok := c.Params[SlotParam(k+1, SlotImportLimit)]; ok {
+			if err := rangeInt(fmt.Sprintf("%d_import", k+1), v, 0, groupLimitMax); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // validate checks a command against the register map's ranges (C-003):
@@ -586,12 +604,8 @@ func validateSchedule(c Command) error {
 	if err := rangeInt("enabled", c.Params[ParamEnabled], 0, 1); err != nil {
 		return err
 	}
-	for k := range slotCount {
-		if v, ok := c.Params[SlotParam(k+1, SlotExportLimit)]; ok {
-			if err := rangeInt(fmt.Sprintf("%d_export", k+1), v, 0, groupLimitMax); err != nil {
-				return err
-			}
-		}
+	if err := validateLimitParams(c); err != nil {
+		return err
 	}
 	slots := parseSlots(c)
 	var wins []window

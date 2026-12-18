@@ -29,10 +29,13 @@ const (
 	regMeterComp = 41029 // 0xA045: meter compensation int16 W
 
 	// Group parameter blocks (profile §5): group k's at 57000 + 50·(k−1);
-	// r3:r4 the window's export limit, U32 W, high word first.
+	// r1:r2 the window's import limit and r3:r4 its export limit, U32 W,
+	// high word first.
 	groupParamBase   = 57000
 	groupParamStride = 50
 	groupParamRegs   = 50
+	groupImportHi    = 1
+	groupImportLo    = 2
 	groupExportHi    = 3
 	groupExportLo    = 4
 	groupLimitMax    = 100000 // the cloud's "no limit"
@@ -202,7 +205,8 @@ type (
 
 // scheduleReads is the read phase of the config read-modify-write push
 // (profile §5: 48000×10, 48010×80, the eleven mirror ×80 blocks, then
-// the parameter block of each group whose export limit c sets — the
+// the parameter block of each group whose import or export limit is
+// set — the
 // 53400/53100/41007 blocks the cloud also reads are never
 // schedule-written, so they are not read here).
 func scheduleReads(c Command) []readReq {
@@ -211,7 +215,9 @@ func scheduleReads(c Command) []readReq {
 		out = append(out, readReq{b, blockSlotCnt})
 	}
 	for k := range slotCount {
-		if _, ok := c.Params[SlotParam(k+1, SlotExportLimit)]; ok {
+		_, hasExport := c.Params[SlotParam(k+1, SlotExportLimit)]
+		_, hasImport := c.Params[SlotParam(k+1, SlotImportLimit)]
+		if hasExport || hasImport {
 			out = append(out, readReq{groupParamAddr(k), groupParamRegs})
 		}
 	}
@@ -332,13 +338,14 @@ func scheduleWriteFrames(c Command, current []RegisterValue, envFn byte) ([]fram
 		push(base, mb)
 	}
 
-	// parameter blocks: the export limit set, everything else as read
+	// parameter blocks: the import/export limits set, everything else
+	// as read
 	for k := range slots {
-		v, ok := c.Params[SlotParam(k+1, SlotExportLimit)]
-		if !ok {
+		patches := slotLimitPatches(c, k)
+		if len(patches) == 0 {
 			continue
 		}
-		pb, err := exportBlock(k, v, cur)
+		pb, err := groupLimitBlock(k, patches, cur)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -349,10 +356,32 @@ func scheduleWriteFrames(c Command, current []RegisterValue, envFn byte) ([]fram
 	return frs, wrs, nil
 }
 
-// exportBlock builds group k+1's parameter block write with export limit
-// v at r3:r4 and every other register as read (r49 too: the inverter
-// keeps it — profile §5). nil when the block already holds v.
-func exportBlock(k, v int, cur map[uint16]uint16) ([]uint16, error) {
+// slotLimitPatches collects group k+1's import and export limit params,
+// in wire order (r1:r2 then r3:r4).
+func slotLimitPatches(c Command, k int) []limitPatch {
+	var patches []limitPatch
+	if v, ok := c.Params[SlotParam(k+1, SlotImportLimit)]; ok {
+		patches = append(patches, limitPatch{v, groupImportHi, groupImportLo})
+	}
+	if v, ok := c.Params[SlotParam(k+1, SlotExportLimit)]; ok {
+		patches = append(patches, limitPatch{v, groupExportHi, groupExportLo})
+	}
+	return patches
+}
+
+// limitPatch is one U32 window limit to write into a group's parameter
+// block: value v at the word pair hi:lo.
+type limitPatch struct {
+	v  int
+	hi int
+	lo int
+}
+
+// groupLimitBlock builds group k+1's parameter block write with the patched
+// limits and every other register as read (r49 too: the inverter keeps
+// it — profile §5). nil when the block already holds every patched
+// value.
+func groupLimitBlock(k int, patches []limitPatch, cur map[uint16]uint16) ([]uint16, error) {
 	base := groupParamAddr(k)
 	if err := requireBlock(cur, base, groupParamRegs, fmt.Sprintf("%d", base)); err != nil {
 		return nil, err
@@ -361,12 +390,19 @@ func exportBlock(k, v int, cur map[uint16]uint16) ([]uint16, error) {
 	for i := range block {
 		block[i] = cur[regAddr(base+i)]
 	}
-	//nolint:gosec // G115: v validated 0..100000, fits a U32.
-	hi, lo := uint16(v>>wordShift), uint16(v)
-	if block[groupExportHi] == hi && block[groupExportLo] == lo {
+	changed := false
+	for _, p := range patches {
+		//nolint:gosec // G115: v validated 0..100000, fits a U32.
+		hi, lo := uint16(p.v>>wordShift), uint16(p.v)
+		if block[p.hi] == hi && block[p.lo] == lo {
+			continue
+		}
+		block[p.hi], block[p.lo] = hi, lo
+		changed = true
+	}
+	if !changed {
 		return nil, nil
 	}
-	block[groupExportHi], block[groupExportLo] = hi, lo
 	return block, nil
 }
 

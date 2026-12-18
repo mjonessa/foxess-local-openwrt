@@ -176,8 +176,11 @@ apart from the inverter's own (41023). foxess-local showed it read-only.
   gateway (C-003) reads the group's parameter block in the read phase
   and writes it back with only r3:r4 changed, after the mirror blocks;
   the rest as read, r49 included (the inverter keeps it). It skips the
-  block when it already holds the limit. Import limit and PV stay
-  read-only (the owner chose export only).
+  block when it already holds the limit. (Owner, 2026-12-19:)
+  `import_limit_w` (r1:r2, same scale) joins it: absent keeps the held
+  value; the UI sends it only as typed (0 is a real value; no
+  clear-to-none path until import's 100000 meaning is confirmed). PV
+  stays read-only.
 - **Override.** `PUT /schedule/override` also takes `self-use`, which
   needs `export_limit_w` and no cut-off or power (the group gets the
   unused-group shape: fd SoC 10, power 0). A force override may give
@@ -191,7 +194,8 @@ apart from the inverter's own (41023). foxess-local showed it read-only.
   seen was on a force-discharge group); the owner tests it at midday
   (profile §8) before automations rely on it.
 - The Schedule page has an "Export limit" field on each window (empty:
-  none; cleared: back to none).
+  none; cleared: back to none) and an "Import limit" field (empty:
+  keeps the held value).
 **Rejected**: changing the inverter's export limit (41023) for the
 window: it is the site's legal limit (here 5 kW), and a foxess-local or
 sidecar that stops would leave it changed.

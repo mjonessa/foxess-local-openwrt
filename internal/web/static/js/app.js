@@ -348,7 +348,7 @@ function cmdOf(elt) {
 // (no eval — static hx-vals JSON is parsed by htmx itself; form
 // fields arrive as strings and are coerced per the body spec).
 // the schedule body most recently sent: the PUT read-back omits the
-// writable-but-unechoed export_limit_w, so the success handler takes it
+// writable-but-unechoed export/import limits, so the success handler takes them
 // from here (see the /schedule branch of the response listener).
 let lastSchedReq = null;
 
@@ -555,8 +555,9 @@ document.body.addEventListener("htmx:after:request", (e) => {
     // The read-back omits the GET-only group fields (default, import/export
     // limits, pv): replacing state with it degrades the re-render — a lost
     // default flag demotes the all-day group to a window card and drops the
-    // "otherwise" legend. Merge per group instead; export_limit_w is
-    // writable but unechoed, so take it from what the request carried.
+    // "otherwise" legend. Merge per group instead; export_limit_w and
+    // import_limit_w are writable but unechoed, so take them from what
+    // the request carried.
     const prev = new Map((S.state.schedule?.groups ?? []).map((g) => [g.index, g]));
     S.state.schedule = {
       ...body,
@@ -564,6 +565,7 @@ document.body.addEventListener("htmx:after:request", (e) => {
         const sent = lastSchedReq?.groups?.find((x) => x.index === g.index);
         const merged = { ...prev.get(g.index), ...g };
         if (sent && sent.export_limit_w != null) merged.export_limit_w = sent.export_limit_w;
+        if (sent && sent.import_limit_w != null) merged.import_limit_w = sent.import_limit_w;
         return merged;
       }),
     };
@@ -2466,7 +2468,8 @@ function fmtLimitW(w) {
 
 // schedDetail: a force window's settings the FoxESS app owns (read-only
 // here; saving the schedule keeps them): what happens at the target,
-// grid charging (power 0 = off), PV, and the window's grid limits.
+// grid charging (power 0 = off), PV. The window's own limits live in
+// the summary and the editor, for every mode.
 function schedDetail(g) {
   if (!FORCE_MODES.includes(g.work_mode)) return "";
   const chg = g.work_mode === "force-charge";
@@ -2475,7 +2478,6 @@ function schedDetail(g) {
   if (g.after_cutoff) items.push(tr("after the target: {mode}", { mode: SCHED_TEXT[g.after_cutoff] ?? g.after_cutoff }));
   if (chg) items.push(g.fd_pwr_w > 0 ? tr("charges from the grid") : tr("no charging from the grid"));
   if (g.pv != null) items.push(chg ? (g.pv ? tr("charges from solar") : tr("no charging from solar")) : (g.pv ? tr("discharges with solar") : tr("solar not used")));
-  if (g.import_limit_w != null) items.push(tr("grid import {w}", { w: fmtLimitW(g.import_limit_w) }));
   if (!items.length) return "";
   return `<p class="muted small g-detail">${items.map(esc).join(" · ")}<br><span>${esc(tr("Set in the FoxESS app; saving here keeps them."))}</span></p>`;
 }
@@ -2512,11 +2514,12 @@ function schedGroup(g, gap) {
   const dis = on ? "" : " disabled";
   const force = FORCE_MODES.includes(g.work_mode);
   const modes = g.work_mode === "vpp-discharge" ? [...SCHED_MODES, "vpp-discharge"] : SCHED_MODES;
-  // the window's own export limit (its parameter block, not the
-  // inverter's): empty is none; sent only when it changes (scheduleBody)
+  // the window's own export/import limits (its parameter block, not the
+  // inverter's): empty is none; sent only when they change (scheduleBody)
   const limited = g.export_limit_w != null && g.export_limit_w < 99999;
+  const imited = g.import_limit_w != null && g.import_limit_w < 99999;
   const summary = on
-    ? `${esc(SCHED_TEXT[g.work_mode] ?? g.work_mode)} · <span class="num">${esc(g.start)}–${esc(g.end)}</span>${limited ? ` · ${esc(tr("export {w}", { w: fmtLimitW(g.export_limit_w) }))}` : ""}`
+    ? `${esc(SCHED_TEXT[g.work_mode] ?? g.work_mode)} · <span class="num">${esc(g.start)}–${esc(g.end)}</span>${imited ? ` · ${esc(tr("import {w}", { w: fmtLimitW(g.import_limit_w) }))}` : ""}${limited ? ` · ${esc(tr("export {w}", { w: fmtLimitW(g.export_limit_w) }))}` : ""}`
     : `<span class="muted">${esc(gap ? tr("off · free for an override") : tr("off"))}</span>`;
   return `<div class="group k-${schedKind(g.work_mode)}${on ? " on" : ""}" data-group="${i}"${on || gap ? "" : " data-unused hidden"}>
     <input type="checkbox" switch name="g${i}-enabled" ${on ? "checked" : ""} aria-label="${esc(tr("Group {n} enabled", { n: i }))}">
@@ -2533,6 +2536,7 @@ function schedGroup(g, gap) {
       </div>
       <div class="fields two">
         <label>${esc(tr("Export limit"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100000" step="1" name="g${i}-exp" value="${limited ? g.export_limit_w : ""}" placeholder="${esc(tr("no limit"))}" data-held="${g.export_limit_w ?? ""}"${dis}><span>W</span></span></label>
+        <label>${esc(tr("Import limit"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100000" step="1" name="g${i}-imp" value="${imited ? g.import_limit_w : ""}"${dis}><span>W</span></span></label>
       </div>
       <div class="fields two force"${force ? "" : " hidden"}>
         <label>${esc(tr("Target SoC"))}<span class="unit-in"><input type="number" inputmode="numeric" min="10" max="100" name="g${i}-fdsoc" value="${g.fd_soc_pct}"${dis}><span>%</span></span></label>
@@ -4192,6 +4196,11 @@ function scheduleBody(f) {
       if (exp.value.trim() !== "") exportLimit = iv(exp);
       else if (held != null && held < 99999) exportLimit = 100000;
     }
+    // the window's import limit: as typed (0 is a real value); empty
+    // keeps what the inverter holds (absent from the request)
+    let importLimit;
+    const imp = q("imp");
+    if (enabled && imp && imp.value.trim() !== "") importLimit = iv(imp);
     groups.push({
       index: i,
       enabled,
@@ -4203,6 +4212,7 @@ function scheduleBody(f) {
       fd_soc_pct: enabled ? iv(q("fdsoc")) : 0,
       fd_pwr_w: enabled ? iv(q("fdpwr")) : 0,
       ...(exportLimit != null ? { export_limit_w: exportLimit } : {}),
+      ...(importLimit != null ? { import_limit_w: importLimit } : {}),
     });
   }
   return { enabled: f.querySelector('[name="enabled"]')?.checked ?? false, groups };

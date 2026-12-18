@@ -2936,6 +2936,13 @@ components:
           minimum: 0
           maximum: 10500
           description: The force window's power (W). Force modes only (required there).
+        import_limit_w:
+          type: integer
+          minimum: 0
+          maximum: 100000
+          description: >-
+            The window's own grid import limit, W (its group's parameter
+            block; 0..100000). Absent keeps what the inverter holds.
         export_limit_w:
           type: integer
           minimum: 0
@@ -3072,12 +3079,14 @@ components:
             Absent for other groups or an unknown value. PUT /schedule keeps it.
         import_limit_w:
           type: integer
-          readOnly: true
+          minimum: 0
+          maximum: 100000
           description: >-
-            GET only: the group's grid import limit, W, from its parameter
-            block (57000 + 50·(index−1); all eight are read, groups 6–8 at
+            The group's grid import limit, W, from its parameter block
+            (57000 + 50·(index−1); all eight are read, groups 6–8 at
             addresses extrapolated from groups 1–5). 99999 / 100000
-            is the app's "no limit". Absent until read. PUT /schedule keeps it.
+            is the app's "no limit". Absent until read. PUT /schedule sets
+            it; absent keeps what the inverter holds.
         export_limit_w:
           type: integer
           minimum: 0

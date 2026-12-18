@@ -82,7 +82,7 @@ func TestPutSchedule(t *testing.T) {
 	h := newHarness(t)
 	body := scheduleWith(
 		scheduleGroup{Index: 1, Enabled: true, Start: testTime1101, End: testTime1359, WorkMode: workModeForceCharge, MaxSocPct: 80, MinSocOnGridPct: 20, FdSocPct: 90, FdPwrW: 9500},
-		scheduleGroup{Index: 2, Enabled: true, Start: "18:00", End: "20:00", WorkMode: workModeForceDischarge, MaxSocPct: 50, MinSocOnGridPct: 10, FdSocPct: 30, FdPwrW: 8000})
+		scheduleGroup{Index: 2, Enabled: true, Start: tm1800, End: tm2000, WorkMode: workModeForceDischarge, MaxSocPct: 50, MinSocOnGridPct: 10, FdSocPct: 30, FdPwrW: 8000})
 	rr := h.do(t, httpPut, "/api/v1/schedule", RoleStandard, body)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("PUT /schedule: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
@@ -706,58 +706,147 @@ func TestPutScheduleAuditDescribesChange(t *testing.T) {
 	}
 }
 
-// TestPutScheduleAuditExportLimitDiff: the diff baseline carries the
-// window export limits the parameter block holds, so a changed limit
-// reads "5000 W → 10000 W" and a cleared one reads "5000 W → none" —
-// not against a phantom "none".
-func TestPutScheduleAuditExportLimitDiff(t *testing.T) {
-	seedBaseline := func(t *testing.T, h *harness) {
-		t.Helper()
-		t0 := testBase.Add(-time.Hour)
-		block := make([]uint16, 80)
-		block[0], block[1], block[2], block[3] = 1, 0x0800, 0x0C00, 1 // G1 on, 08:00–12:00, self-use
-		block[4], block[5], block[6] = 0x640A, 10, 0                  // max 100 : min 10, target 10 %, 0 W
-		h.st.RecordRegisters(t0, regModeEnAddr, []uint16{1})
-		h.st.RecordRegisters(t0, regSlotTableAddr, block)
-		h.st.RecordRegisters(t0, groupParamBase+gpExportHi, []uint16{0, 5000}) // G1 export limit 5000 W
-		h.st.Flush()
+// auditLimitDiff seeds a schedule baseline holding one window limit and
+// saves a changed or cleared value, checking the audit summary names
+// both ends — not a phantom "none".
+func auditLimitDiff(t *testing.T, gpHi int, held uint16, sent int, apply func(*scheduleGroup, *int), want string) {
+	t.Helper()
+	pi := func(v int) *int { return &v }
+	h := newHarness(t)
+	t0 := testBase.Add(-time.Hour)
+	block := make([]uint16, 80)
+	block[0], block[1], block[2], block[3] = 1, 0x0800, 0x0C00, 1 // G1 on, 08:00–12:00, self-use
+	block[4], block[5], block[6] = 0x640A, 10, 0                  // max 100 : min 10, target 10 %, 0 W
+	h.st.RecordRegisters(t0, regModeEnAddr, []uint16{1})
+	h.st.RecordRegisters(t0, regSlotTableAddr, block)
+	h.st.RecordRegisters(t0, groupParamBase+gpHi, []uint16{0, held})
+	h.st.Flush()
+	g := scheduleGroup{Index: 1, Enabled: true, Start: tm0800, End: tm1200, WorkMode: workModeSelfUse, MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 10, FdPwrW: 0}
+	apply(&g, pi(sent))
+	rr := h.do(t, httpPut, "/api/v1/schedule", RoleStandard, scheduleWith(g, scheduleGroup{Index: 2, Enabled: false, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse}))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PUT /schedule: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
 	}
-	limitOf := func(t *testing.T, h *harness, exp *int) string {
-		t.Helper()
-		body := scheduleWith(
-			scheduleGroup{Index: 1, Enabled: true, Start: tm0800, End: tm1200, WorkMode: workModeSelfUse, MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 10, FdPwrW: 0, ExportLimitW: exp},
-			scheduleGroup{Index: 2, Enabled: false, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse})
-		rr := h.do(t, httpPut, "/api/v1/schedule", RoleStandard, body)
-		if rr.Code != http.StatusOK {
-			t.Fatalf("PUT /schedule: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
-		}
-		rr = h.do(t, httpGet, "/api/v1/audit", RoleExpert, nil)
-		var ab struct {
-			Items []auditEntryBody `json:"items"`
-		}
-		if err := json.Unmarshal(rr.Body.Bytes(), &ab); err != nil {
-			t.Fatalf("body: %v", err)
-		}
-		if len(ab.Items) == 0 {
-			t.Fatal("audit: no entries")
-		}
-		return ab.Items[0].Summary
+	rr = h.do(t, httpGet, "/api/v1/audit", RoleExpert, nil)
+	var ab struct {
+		Items []auditEntryBody `json:"items"`
 	}
-	intPtr := func(v int) *int { return &v }
+	if err := json.Unmarshal(rr.Body.Bytes(), &ab); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	if len(ab.Items) == 0 {
+		t.Fatal("audit: no entries")
+	}
+	if ab.Items[0].Summary != want {
+		t.Fatalf("audit summary: got %q, want %q", ab.Items[0].Summary, want)
+	}
+}
 
+// TestPutScheduleAuditExportLimitDiff: the window export limit rides in
+// the request (the read-back omits it); the audit names both ends.
+func TestPutScheduleAuditExportLimitDiff(t *testing.T) {
+	set := func(g *scheduleGroup, v *int) { g.ExportLimitW = v }
 	t.Run("changed limit names both ends", func(t *testing.T) {
-		h := newHarness(t)
-		seedBaseline(t, h)
-		if got, want := limitOf(t, h, intPtr(10000)), "schedule push: G1 export limit 5000 W → 10000 W"; got != want {
-			t.Fatalf("audit summary: got %q, want %q", got, want)
-		}
+		auditLimitDiff(t, gpExportHi, 5000, 10000, set, "schedule push: G1 export limit 5000 W → 10000 W")
 	})
 	t.Run("cleared limit says none", func(t *testing.T) {
-		h := newHarness(t)
-		seedBaseline(t, h)
-		if got, want := limitOf(t, h, intPtr(exportLimitNone)), "schedule push: G1 export limit 5000 W → none"; got != want {
-			t.Fatalf("audit summary: got %q, want %q", got, want)
-		}
+		auditLimitDiff(t, gpExportHi, 5000, exportLimitNone, set, "schedule push: G1 export limit 5000 W → none")
+	})
+}
+
+// TestPutScheduleImportLimit: a window's import limit rides in the
+// request like the export limit; the push adds one read and one write
+// for the group parameter block (57000 for group 1).
+func TestPutScheduleImportLimit(t *testing.T) {
+	h := newHarness(t)
+	ip := func(v int) *int { return &v }
+	body := scheduleWith(
+		scheduleGroup{Index: 1, Enabled: true, Start: testTime1101, End: testTime1359, WorkMode: workModeForceCharge, MaxSocPct: 80, MinSocOnGridPct: 20, FdSocPct: 90, FdPwrW: 9500, ImportLimitW: ip(25000)},
+		scheduleGroup{Index: 2, Enabled: true, Start: tm1800, End: tm2000, WorkMode: workModeForceDischarge, MaxSocPct: 50, MinSocOnGridPct: 10, FdSocPct: 30, FdPwrW: 8000})
+	rr := h.do(t, httpPut, "/api/v1/schedule", RoleStandard, body)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PUT /schedule: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
+	frs := h.inv.injected()
+	if len(frs) != 28 {
+		t.Fatalf("injected %d frames, want 28 (14 reads + 14 writes)", len(frs))
+	}
+	mb := checkMb(t, frs[13])
+	if mb.Fn != 0x03 || mb.Addr != groupParamBase || mb.Count != groupParamStride {
+		t.Fatalf("read 13: got fn=%#04x addr=%d x%d, want fn03 %d x%d",
+			mb.Fn, mb.Addr, mb.Count, groupParamBase, groupParamStride)
+	}
+	wmb := checkMb(t, frs[27])
+	if wmb.Fn != 0x10 || wmb.Addr != groupParamBase || wmb.Count != groupParamStride {
+		t.Fatalf("write 13: got fn=%#04x addr=%d x%d, want fn10 %d x%d",
+			wmb.Fn, wmb.Addr, wmb.Count, groupParamBase, groupParamStride)
+	}
+}
+
+// TestPutScheduleImportLimitRange: an out-of-range import limit is
+// rejected before anything reaches the inverter.
+func TestPutScheduleImportLimitRange(t *testing.T) {
+	h := newHarness(t)
+	ip := func(v int) *int { return &v }
+	body := scheduleWith(
+		scheduleGroup{Index: 1, Enabled: true, Start: testTime1101, End: testTime1359, WorkMode: workModeForceCharge, MaxSocPct: 80, MinSocOnGridPct: 20, FdSocPct: 90, FdPwrW: 9500, ImportLimitW: ip(100001)},
+		scheduleGroup{Index: 2, Enabled: false, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse})
+	p := checkProblem(t, h.do(t, httpPut, "/api/v1/schedule", RoleStandard, body), http.StatusBadRequest, "invalid_value")
+	if len(p.Errors) == 0 || p.Errors[0].Field != "groups[0].import_limit_w" {
+		t.Fatalf("errors: got %+v, want field groups[0].import_limit_w", p.Errors)
+	}
+	if n := len(h.inv.injected()); n != 0 {
+		t.Fatalf("invalid command injected %d frames, want 0", n)
+	}
+}
+
+// TestScheduleChangeSummaryImportLimits: the import limit speaks the
+// export limit's vocabulary - set, changed, and absent keeps held.
+func TestScheduleChangeSummaryImportLimits(t *testing.T) {
+	pi := func(v int) *int { return &v }
+	g1 := ScheduleGroup{Index: 1, Enabled: true, Start: tm0800, End: tm1200, WorkMode: workModeSelfUse, MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 10, FdPwrW: 0}
+	g4 := func() ScheduleGroup { g := g1; g.Index = 4; return g }
+	g4held := func() ScheduleGroup { g := g4(); g.ImportLimitW = pi(5000); return g }
+	mk := func(gs ...ScheduleGroup) Schedule { return Schedule{Enabled: true, Groups: gs} }
+	cases := []struct {
+		name      string
+		old, next Schedule
+		sent      []scheduleGroupReq
+		want      string
+	}{
+		{
+			name: "import limit set", old: mk(g4()), next: mk(g4()),
+			sent: []scheduleGroupReq{{Index: 4, ImportLimitW: pi(5000)}},
+			want: "G4 import limit none \u2192 5000 W",
+		},
+		{
+			name: "import limit changed", old: mk(g4held()), next: mk(g4held()),
+			sent: []scheduleGroupReq{{Index: 4, ImportLimitW: pi(25000)}},
+			want: "G4 import limit 5000 W \u2192 25000 W",
+		},
+		{
+			name: "absent import limit keeps the held one", old: mk(g4held()), next: mk(g4held()),
+			want: "",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := scheduleChangeSummary(c.old, c.next, c.sent); got != c.want {
+				t.Fatalf("summary %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestPutScheduleAuditImportLimitDiff: the window import limit rides in
+// the request (the read-back omits it); the audit names both ends.
+func TestPutScheduleAuditImportLimitDiff(t *testing.T) {
+	set := func(g *scheduleGroup, v *int) { g.ImportLimitW = v }
+	t.Run("changed limit names both ends", func(t *testing.T) {
+		auditLimitDiff(t, gpImportHi, 7000, 10000, set, "schedule push: G1 import limit 7000 W → 10000 W")
+	})
+	t.Run("cleared limit says none", func(t *testing.T) {
+		auditLimitDiff(t, gpImportHi, 7000, exportLimitNone, set, "schedule push: G1 import limit 7000 W → none")
 	})
 }
 

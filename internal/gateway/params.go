@@ -72,6 +72,12 @@ var (
 // what the inverter holds.
 var SlotExportLimit = SlotField{"export"}
 
+// SlotImportLimit is a group's import limit, W (0..100000): r1:r2 of
+// its parameter block (57000 + 50·(k−1)), like the export limit at
+// r3:r4, so it is not among SlotFields. Optional: absent keeps what
+// the inverter holds.
+var SlotImportLimit = SlotField{"import"}
+
 // SlotFields are every slot field, in wire order.
 var SlotFields = []SlotField{SlotEnabled, SlotStart, SlotEnd, SlotWorkMode, SlotMaxSoc, SlotMinSoc, SlotFdSoc, SlotFdPwr}
 

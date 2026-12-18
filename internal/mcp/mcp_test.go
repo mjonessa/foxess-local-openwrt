@@ -96,6 +96,23 @@ func TestInitialize(t *testing.T) {
 }
 
 // TestToolsList: the allowlisted operations, named from their
+// assertSchedSchema checks the write tool's schedule schema: GET-only
+// fields stay out, the writable window limits are in.
+func assertSchedSchema(t *testing.T, sched []byte) {
+	t.Helper()
+	for _, ro := range []string{`"after_cutoff"`, `"$ref"`} {
+		if bytes.Contains(sched, []byte(ro)) {
+			t.Errorf("set_schedule schema carries %s: %s", ro, sched)
+		}
+	}
+	// the window limits are writable, so the write tool's schema lists them
+	for _, want := range []string{`"import_limit_w"`, `"export_limit_w"`} {
+		if !bytes.Contains(sched, []byte(want)) {
+			t.Errorf("set_schedule schema lacks %s: %s", want, sched)
+		}
+	}
+}
+
 // operationId, with descriptions and input schemas from the spec — the
 // read-only fields a GET returns are not inputs (the API refuses
 // unknown fields), and the dangerous operations are not tools at all.
@@ -132,11 +149,7 @@ func TestToolsList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ro := range []string{`"after_cutoff"`, `"import_limit_w"`, `"$ref"`} {
-		if bytes.Contains(sched, []byte(ro)) {
-			t.Errorf("set_schedule schema carries %s: %s", ro, sched)
-		}
-	}
+	assertSchedSchema(t, sched)
 	ann, _ := byName["get_state"]["annotations"].(map[string]any)
 	if ann["readOnlyHint"] != true {
 		t.Errorf("get_state annotations: %v", ann)

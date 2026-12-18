@@ -471,6 +471,9 @@ type scheduleGroupReq struct {
 	// ExportLimitW is the window's own export limit (its parameter
 	// block's r3:r4; 100000 = none). Absent keeps what the inverter holds.
 	ExportLimitW *int `json:"export_limit_w,omitempty"`
+	// ImportLimitW is the window's own import limit (its parameter
+	// block's r1:r2). Absent keeps what the inverter holds.
+	ImportLimitW *int `json:"import_limit_w,omitempty"`
 }
 
 // exportLimitNone is a window's "no export limit" (the cloud's value).
@@ -536,7 +539,8 @@ const (
 // audit row: the master switch and each group's changed fields, old →
 // new. A group that stays off contributes nothing — an off group's
 // stored fields are placeholders — and an on/off flip is reported as
-// such. sent carries the request's export limits: the read-back omits
+// such. sent carries the request's export and import limits: the
+// read-back omits
 // them, and an absent limit keeps what the inverter holds. An empty
 // old schedule means no baseline is known (not "off"): no diff.
 func scheduleChangeSummary(old, next Schedule, sent []scheduleGroupReq) string {
@@ -551,9 +555,13 @@ func scheduleChangeSummary(old, next Schedule, sent []scheduleGroupReq) string {
 		oldByIndex[g.Index] = g
 	}
 	sentExport := make(map[int]int, len(sent)) // index → limit; only explicit ones
+	sentImport := make(map[int]int, len(sent))
 	for i := range sent {
 		if sent[i].ExportLimitW != nil {
 			sentExport[sent[i].Index] = *sent[i].ExportLimitW
+		}
+		if sent[i].ImportLimitW != nil {
+			sentImport[sent[i].Index] = *sent[i].ImportLimitW
 		}
 	}
 	for _, g := range next.Groups {
@@ -561,7 +569,7 @@ func scheduleChangeSummary(old, next Schedule, sent []scheduleGroupReq) string {
 		if !ok {
 			continue
 		}
-		parts = append(parts, scheduleGroupDiff(o, g, sentExport)...)
+		parts = append(parts, scheduleGroupDiff(o, g, sentExport, sentImport)...)
 	}
 	return strings.Join(parts, "; ")
 }
@@ -569,7 +577,7 @@ func scheduleChangeSummary(old, next Schedule, sent []scheduleGroupReq) string {
 // scheduleGroupDiff names one group's changes, old → new. An on/off
 // flip is its only part (an off group's other fields are placeholders);
 // two off groups contribute nothing.
-func scheduleGroupDiff(o, g ScheduleGroup, sentExport map[int]int) []string {
+func scheduleGroupDiff(o, g ScheduleGroup, sentExport, sentImport map[int]int) []string {
 	if o.Enabled != g.Enabled {
 		return []string{fmt.Sprintf("G%d %s", g.Index, boolFlip(o.Enabled))}
 	}
@@ -595,8 +603,11 @@ func scheduleGroupDiff(o, g ScheduleGroup, sentExport map[int]int) []string {
 	if o.FdPwrW != g.FdPwrW {
 		parts = append(parts, fmt.Sprintf("G%d power %d W → %d W", g.Index, o.FdPwrW, g.FdPwrW))
 	}
-	if v, ok := sentExport[g.Index]; ok && exportLabel(v) != exportLabelPtr(o.ExportLimitW) {
-		parts = append(parts, fmt.Sprintf("G%d export limit %s → %s", g.Index, exportLabelPtr(o.ExportLimitW), exportLabel(v)))
+	if v, ok := sentExport[g.Index]; ok && limitLabel(v) != limitLabelPtr(o.ExportLimitW) {
+		parts = append(parts, fmt.Sprintf("G%d export limit %s → %s", g.Index, limitLabelPtr(o.ExportLimitW), limitLabel(v)))
+	}
+	if v, ok := sentImport[g.Index]; ok && limitLabel(v) != limitLabelPtr(o.ImportLimitW) {
+		parts = append(parts, fmt.Sprintf("G%d import limit %s → %s", g.Index, limitLabelPtr(o.ImportLimitW), limitLabel(v)))
 	}
 	return parts
 }
@@ -609,19 +620,20 @@ func boolFlip(was bool) string {
 	return "off → on"
 }
 
-// exportLabel names a window export limit; exportLimitNone reads "none".
-func exportLabel(w int) string {
+// limitLabel names a window power limit (export or import);
+// exportLimitNone reads "none".
+func limitLabel(w int) string {
 	if w >= exportLimitNone {
 		return "none"
 	}
 	return fmt.Sprintf("%d W", w)
 }
 
-func exportLabelPtr(p *int) string {
+func limitLabelPtr(p *int) string {
 	if p == nil {
 		return "none"
 	}
-	return exportLabel(*p)
+	return limitLabel(*p)
 }
 
 // validateSchedule checks the request (group count, and per group the
@@ -679,6 +691,9 @@ func validateScheduleGroup(k int, g scheduleGroupReq) (map[gateway.Param]int, Sc
 	params := map[gateway.Param]int{}
 	out := ScheduleGroup{Index: k, Start: g.Start, End: g.End}
 	if p := exportParam(prefix, k, g.ExportLimitW, params, &out); p != nil {
+		return nil, ScheduleGroup{}, 0, 0, p
+	}
+	if p := importParam(prefix, k, g.ImportLimitW, params, &out); p != nil {
 		return nil, ScheduleGroup{}, 0, 0, p
 	}
 	if !g.Enabled {
@@ -755,6 +770,21 @@ func exportParam(prefix string, k int, exp *int, params map[gateway.Param]int, o
 	}
 	params[gateway.SlotParam(k, gateway.SlotExportLimit)] = v
 	out.ExportLimitW = &v
+	return nil
+}
+
+// importParam validates one window's import limit and records it; the
+// scale and the sentinel match the export limit.
+func importParam(prefix string, k int, imp *int, params map[gateway.Param]int, out *ScheduleGroup) *problem {
+	if imp == nil {
+		return nil
+	}
+	v := *imp
+	if v < 0 || v > exportLimitNone {
+		return badFieldPtr(prefix+".import_limit_w", "must be in 0..100000")
+	}
+	params[gateway.SlotParam(k, gateway.SlotImportLimit)] = v
+	out.ImportLimitW = &v
 	return nil
 }
 

@@ -336,6 +336,88 @@ func pushedFrames(t *testing.T, gw *Gateway, c Command, cur []RegisterValue) map
 	return writeBlocks(t, rawsOf(t, frs[13:]))
 }
 
+// seedGroupParam appends group 1's parameter block to a current set the
+// way the inverter holds it: import imp, export none, PV on.
+func seedGroupParam(cur []RegisterValue, imp uint32) []RegisterValue {
+	vars := make([]uint16, groupParamRegs)
+	//nolint:gosec // G115: the seeds fit a word.
+	vars[groupImportHi], vars[groupImportLo] = uint16(imp>>wordShift), uint16(imp)
+	vars[groupExportHi], vars[groupExportLo] = 1, 34464 // 100000 = none
+	vars[6] = 20000                                     // PV on
+	for i, v := range vars {
+		cur = append(cur, RegisterValue{Addr: regAddr(groupParamBase + i), Value: v})
+	}
+	return cur
+}
+
+// TestScheduleImportLimitBlockWrite: a window's import limit sits at
+// r1:r2 (U32, high word first) of the group parameter block and is
+// read-modify-written like the export limit at r3:r4; every other
+// register of the block is preserved from the read.
+func TestScheduleImportLimitBlockWrite(t *testing.T) {
+	clk := &vclock{now: fixedNow()}
+	gw, _ := newTestGW(t, clk)
+	c := baseSchedule()
+	c.Params[SlotParam(1, SlotImportLimit)] = 25000
+	frs, err := gw.BuildFrames(c, seedGroupParam(currentSet(), 35000), defaultEnvFn)
+	if err != nil {
+		t.Fatalf("BuildFrames: %v", err)
+	}
+	writes := writeBlocks(t, rawsOf(t, frs[len(scheduleReads(c)):]))
+	b, ok := writes[groupParamBase]
+	if !ok {
+		t.Fatalf("no write block at %d", groupParamBase)
+	}
+	if b[groupImportHi] != 0 || b[groupImportLo] != 25000 {
+		t.Errorf("r1:r2 = %d:%d, want 0:25000", b[groupImportHi], b[groupImportLo])
+	}
+	if b[groupExportHi] != 1 || b[groupExportLo] != 34464 || b[6] != 20000 {
+		t.Errorf("block not preserved from the read: %+v", b)
+	}
+	found := false
+	for _, r := range scheduleReads(c) {
+		if r.addr == groupParamBase && r.cnt == groupParamRegs {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("scheduleReads misses the group parameter block")
+	}
+}
+
+// TestScheduleImportLimitBlockGates: without a limit param the block is
+// neither read nor written; already holding the value, it is read but
+// not written.
+func TestScheduleImportLimitBlockGates(t *testing.T) {
+	clk := &vclock{now: fixedNow()}
+	gw, _ := newTestGW(t, clk)
+	cur := seedGroupParam(currentSet(), 35000)
+
+	c2 := baseSchedule()
+	for _, r := range scheduleReads(c2) {
+		if r.addr == groupParamBase {
+			t.Errorf("scheduleReads reads %d without a limit param", groupParamBase)
+		}
+	}
+	frs2, err := gw.BuildFrames(c2, cur, defaultEnvFn)
+	if err != nil {
+		t.Fatalf("BuildFrames: %v", err)
+	}
+	if w2 := writeBlocks(t, rawsOf(t, frs2[len(scheduleReads(c2)):])); w2[groupParamBase] != nil {
+		t.Errorf("write at %d without a limit param", groupParamBase)
+	}
+
+	c3 := baseSchedule()
+	c3.Params[SlotParam(1, SlotImportLimit)] = 35000
+	frs3, err := gw.BuildFrames(c3, cur, defaultEnvFn)
+	if err != nil {
+		t.Fatalf("BuildFrames: %v", err)
+	}
+	if w3 := writeBlocks(t, rawsOf(t, frs3[len(scheduleReads(c3)):])); w3[groupParamBase] != nil {
+		t.Errorf("write at %d though the block already holds 35000", groupParamBase)
+	}
+}
+
 func TestScheduleDeltaSignature(t *testing.T) {
 	clk := &vclock{now: fixedNow()}
 	gw, _ := newTestGW(t, clk)
