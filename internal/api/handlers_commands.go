@@ -867,8 +867,20 @@ func importParam(prefix string, k int, imp *int, params map[gateway.Param]int, o
 // from-PV flag into their gateway params; absent keeps what the
 // inverter holds. Only the two distinguished after-cutoff codes are
 // accepted — the cloud's Back Up and Feed in Priority options collapse
-// to self-use on the wire (profile §5).
+// to self-use on the wire (profile §5). Both fields belong to a
+// force window (force charge, force discharge or VPP discharge — the
+// modes whose rows render the controls): any other work mode refuses
+// them, so a partial client cannot make an unrelated save rewrite the
+// held words — a VPP window can hold a from-PV word outside 0 / 20000
+// (greptile P1, 2026-12-20).
 func afterCutoffPVParam(prefix string, k int, g scheduleGroupReq, params map[gateway.Param]int) *problem {
+	force := g.WorkMode == workModeForceCharge || g.WorkMode == workModeForceDischarge || g.WorkMode == workModeVPPDischarge
+	if g.AfterCutoff != nil && !force {
+		return badFieldPtr(prefix+".after_cutoff", "only force-charge and force-discharge windows accept it")
+	}
+	if g.PV != nil && !force {
+		return badFieldPtr(prefix+".pv", "only force-charge and force-discharge windows accept it")
+	}
 	if g.AfterCutoff != nil {
 		code, ok := afterCutoffCodesReverse[*g.AfterCutoff]
 		if !ok {

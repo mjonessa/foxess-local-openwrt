@@ -97,16 +97,19 @@ func TestInitialize(t *testing.T) {
 
 // TestToolsList: the allowlisted operations, named from their
 // assertSchedSchema checks the write tool's schedule schema: GET-only
-// fields stay out, the writable window limits are in.
+// fields stay out, the writable fields — the window limits and the
+// after-cutoff / from-PV pointers — are in.
 func assertSchedSchema(t *testing.T, sched []byte) {
 	t.Helper()
-	for _, ro := range []string{`"after_cutoff"`, `"$ref"`} {
+	for _, ro := range []string{`"default"`, `"$ref"`} {
 		if bytes.Contains(sched, []byte(ro)) {
 			t.Errorf("set_schedule schema carries %s: %s", ro, sched)
 		}
 	}
-	// the window limits are writable, so the write tool's schema lists them
-	for _, want := range []string{`"import_limit_w"`, `"export_limit_w"`} {
+	// the writable fields are in: the window limits and the
+	// after-cutoff / from-PV pointers (PUT /schedule sets them on a
+	// force window; the API refuses them elsewhere)
+	for _, want := range []string{`"after_cutoff"`, `"pv"`, `"import_limit_w"`, `"export_limit_w"`} {
 		if !bytes.Contains(sched, []byte(want)) {
 			t.Errorf("set_schedule schema lacks %s: %s", want, sched)
 		}

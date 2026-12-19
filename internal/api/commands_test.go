@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -954,6 +956,104 @@ func TestScheduleAfterCutoffAndPVWire(t *testing.T) {
 	d := strings.Join(scheduleGroupDiff(old, next, nil, nil, sent, sent), "; ")
 	if !strings.Contains(d, "after cutoff") || !strings.Contains(d, "from-PV") {
 		t.Errorf("summary missing new fields: %q", d)
+	}
+}
+
+// TestSchedulePointerFieldsNeedForceMode: after_cutoff and pv belong to
+// force-charge / force-discharge windows. Any other work mode refuses
+// both (400 invalid_value naming the field), so a partial client cannot
+// make an unrelated save rewrite the held words — a VPP window holding
+// a from-PV word outside 0 / 20000 is the case that motivated it
+// (greptile P1, 2026-12-20).
+func TestSchedulePointerFieldsNeedForceMode(t *testing.T) {
+	modes := []string{workModeSelfUse, workModeFeedIn, workModeBackup, workModePeakShaving, workModePowerStation}
+	for _, mode := range modes {
+		for _, tc := range []struct {
+			field string
+			set   func(g *scheduleGroupReq)
+		}{
+			{"groups[0].after_cutoff", func(g *scheduleGroupReq) { g.AfterCutoff = new("standby") }},
+			{"groups[0].pv", func(g *scheduleGroupReq) { g.PV = new(true) }},
+		} {
+			req := scheduleRequest{Enabled: true, Groups: scheduleForceGroups()}
+			req.Groups[0].WorkMode = mode
+			tc.set(&req.Groups[0])
+			_, _, p := validateSchedule(req)
+			if p == nil {
+				t.Errorf("%s with %s: accepted, want refused", mode, tc.field)
+				continue
+			}
+			if len(p.Errors) == 0 || p.Errors[0].Field != tc.field {
+				t.Errorf("%s with %s: got %+v, want field %s", mode, tc.field, p.Errors, tc.field)
+			}
+		}
+	}
+	// the two force modes still accept both fields
+	for _, mode := range []string{workModeForceCharge, workModeForceDischarge, workModeVPPDischarge} {
+		req := scheduleRequest{Enabled: true, Groups: scheduleForceGroups()}
+		req.Groups[0].WorkMode = mode
+		req.Groups[0].AfterCutoff = new("self-use")
+		req.Groups[0].PV = new(false)
+		if _, _, p := validateSchedule(req); p != nil {
+			t.Errorf("%s refused: %v", mode, p)
+		}
+	}
+}
+
+// TestPutSchedulePointerFieldsNeedForceMode: the same refusal through
+// PUT /schedule — 400 invalid_value naming the field, nothing sent to
+// the inverter.
+func TestPutSchedulePointerFieldsNeedForceMode(t *testing.T) {
+	h := newHarness(t)
+	ok := scheduleGroup{Index: 1, Enabled: true, Start: testTime1101, End: testTime1359, WorkMode: workModeForceCharge, MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 10, FdPwrW: 0}
+	off := scheduleGroup{Index: 2, Enabled: false, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse}
+	for _, tc := range []struct {
+		field string
+		set   func(g *scheduleGroup)
+	}{
+		{"groups[0].pv", func(g *scheduleGroup) { g.PV = new(true) }},
+		{"groups[0].after_cutoff", func(g *scheduleGroup) { g.AfterCutoff = new("standby") }},
+	} {
+		g := ok
+		g.WorkMode = workModeSelfUse
+		tc.set(&g)
+		rr := h.do(t, httpPut, "/api/v1/schedule", RoleStandard, scheduleWith(g, off))
+		p := checkProblem(t, rr, http.StatusBadRequest, "invalid_value")
+		if len(p.Errors) == 0 || p.Errors[0].Field != tc.field {
+			t.Fatalf("%s: got errors %+v, want field %s", tc.field, p.Errors, tc.field)
+		}
+		if n := len(h.inv.injected()); n != 0 {
+			t.Fatalf("%s: injected %d frames, want 0", tc.field, n)
+		}
+	}
+}
+
+// TestPointerFieldModesMatchUI pins the two surfaces together: the modes
+// whose schedule rows render the after-cutoff / from-PV controls (the UI's
+// FORCE_MODES in app.js) are exactly the modes PUT /schedule accepts them
+// on, so a rendered control can never meet a guaranteed 400.
+func TestPointerFieldModesMatchUI(t *testing.T) {
+	src, err := os.ReadFile("../../internal/web/static/js/app.js")
+	if err != nil {
+		t.Skip("app.js not reachable from the package dir")
+	}
+	m := regexp.MustCompile(`const FORCE_MODES = \[([^\]]*)\]`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("FORCE_MODES not found in app.js")
+	}
+	uiModes := map[string]bool{}
+	for f := range strings.SplitSeq(string(m[1]), ",") {
+		uiModes[strings.Trim(strings.TrimSpace(f), `" `)] = true
+	}
+	for _, mode := range []string{workModeSelfUse, workModeFeedIn, workModeBackup, workModePeakShaving, workModePowerStation, workModeForceCharge, workModeForceDischarge, workModeVPPDischarge} {
+		req := scheduleRequest{Enabled: true, Groups: scheduleForceGroups()}
+		req.Groups[0].WorkMode = mode
+		req.Groups[0].AfterCutoff = new("self-use")
+		req.Groups[0].PV = new(true)
+		_, _, p := validateSchedule(req)
+		if (p == nil) != uiModes[mode] {
+			t.Errorf("%s: API accepted=%v, UI renders controls=%v", mode, p == nil, uiModes[mode])
+		}
 	}
 }
 

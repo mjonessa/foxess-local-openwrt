@@ -657,8 +657,18 @@ func (s *Server) groupParams(groups []ScheduleGroup) {
 		groups[i].ImportLimitW = u32(base + gpImportHi)
 		groups[i].ExportLimitW = u32(base + gpExportHi)
 		if v, ok := reg(base + gpPV); ok {
-			pv := v != 0
-			groups[i].PV = &pv
+			// tri-state: 0 and 20000 are the flag's only values; a held
+			// word outside them (a VPP window holds e.g. 10000) reads
+			// absent, so an untouched save never rewrites it (greptile
+			// P1, 2026-12-20).
+			switch v {
+			case 0:
+				pv := false
+				groups[i].PV = &pv
+			case 20000:
+				pv := true
+				groups[i].PV = &pv
+			}
 		}
 	}
 }

@@ -3065,11 +3065,11 @@ components:
         after_cutoff:
           type: string
           enum: [standby, self-use]
-          readOnly: true
           description: >-
-            GET only, force groups: the action once the group reaches its
-            cut-off SoC (the group's +8 register; 1 standby, 3 self-use).
-            Absent for other groups or an unknown value. PUT /schedule keeps it.
+            Force groups: the action once the group reaches its cut-off
+            SoC (the group's +8 register; 1 standby, 3 self-use). Absent
+            for other groups or an unknown value. PUT /schedule sets it on
+            a force window; absent keeps what the inverter holds.
         import_limit_w:
           type: integer
           minimum: 0
@@ -3094,10 +3094,12 @@ components:
             yet confirmed (profile §8).
         pv:
           type: boolean
-          readOnly: true
           description: >-
-            GET only: whether the group charges (force charge) or discharges
-            with solar. Absent until read. PUT /schedule keeps it.
+            Force groups: whether the group charges (force charge) or
+            discharges with solar. Absent until read, or while the held word
+            is outside 0 / 20000 (no boolean value representable). PUT
+            /schedule sets it on a force window; absent keeps what the
+            inverter holds.
     FrameDirection:
       type: string
       enum: [inverter-to-cloud, cloud-to-inverter]

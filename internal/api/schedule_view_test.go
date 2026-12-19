@@ -63,6 +63,32 @@ func TestScheduleView(t *testing.T) {
 	checkLastGroupParams(t, g)
 }
 
+// TestScheduleViewPVUnknownWord: the from-PV word reads known only when
+// it is exactly 0 or 20000 — a held word outside that set (a VPP window
+// can hold e.g. 10000) reads absent, so an untouched save never rewrites
+// it (greptile P1, 2026-12-20).
+func TestScheduleViewPVUnknownWord(t *testing.T) {
+	h := newHarness(t)
+	h.st.RecordRegisters(testBase, 48000, []uint16{1, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	h.st.RecordRegisters(testBase, 48010, cloudSchedule)
+	h.st.RecordRegisters(testBase, 57000, groupParams(35000, 100000, 10000))
+	rec := h.do(t, httpGet, "/api/v1/state", RoleReadOnly, nil)
+	var st struct {
+		Schedule struct {
+			Groups []viewGroup `json:"groups"`
+		} `json:"schedule"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Schedule.Groups) != 8 {
+		t.Fatalf("%d groups", len(st.Schedule.Groups))
+	}
+	if st.Schedule.Groups[0].PV != nil {
+		t.Errorf("held from-PV word 10000 must read absent, got %v", *st.Schedule.Groups[0].PV)
+	}
+}
+
 // viewGroup is the read-only part of a /state schedule group.
 type viewGroup struct {
 	Index        int     `json:"index"`

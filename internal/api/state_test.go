@@ -312,17 +312,19 @@ type schedule struct {
 }
 
 type scheduleGroup struct {
-	Index           int    `json:"index"`
-	Enabled         bool   `json:"enabled"`
-	Start           string `json:"start"`
-	End             string `json:"end"`
-	WorkMode        string `json:"work_mode"`
-	MaxSocPct       int    `json:"max_soc_pct"`
-	MinSocOnGridPct int    `json:"min_soc_on_grid_pct"`
-	FdSocPct        int    `json:"fd_soc_pct"`
-	FdPwrW          int    `json:"fd_pwr_w"`
-	ExportLimitW    *int   `json:"export_limit_w,omitempty"`
-	ImportLimitW    *int   `json:"import_limit_w,omitempty"`
+	Index           int     `json:"index"`
+	Enabled         bool    `json:"enabled"`
+	Start           string  `json:"start"`
+	End             string  `json:"end"`
+	WorkMode        string  `json:"work_mode"`
+	MaxSocPct       int     `json:"max_soc_pct"`
+	MinSocOnGridPct int     `json:"min_soc_on_grid_pct"`
+	FdSocPct        int     `json:"fd_soc_pct"`
+	FdPwrW          int     `json:"fd_pwr_w"`
+	ExportLimitW    *int    `json:"export_limit_w,omitempty"`
+	ImportLimitW    *int    `json:"import_limit_w,omitempty"`
+	AfterCutoff     *string `json:"after_cutoff,omitempty"`
+	PV              *bool   `json:"pv,omitempty"`
 }
 
 // contains is a substring check (JSON shape assertions).
