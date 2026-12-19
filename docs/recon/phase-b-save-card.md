@@ -19,9 +19,9 @@ time as you go; the agent records it against this card afterwards.
   (`Decide` step 1 passes every frame regardless of mode), so `full` is
   continuity insurance, not a gate requirement: a telemetry-only sitting
   collects the same evidence, at the cost of an app-visible failure and a
-  retry whenever a window lapses mid-save. Window cap is 15 min per call: the
-  agent watches `GET /api/v1/synthetic-ack` and asks for a re-open before
-  expiry. Expect **two windows** for this script.
+  retry whenever a window lapses mid-save. Window cap is 4 h per call (30 min
+  default): the agent watches `GET /api/v1/maintenance` and asks for a
+  re-open before expiry. Expect **two windows** for this script.
 - Baseline dump (agent): `POST /api/v1/registers/read` — 48010 ×80,
   57000/57050/57100/57150/57200/57250 ×50, 15200 ×50. Saved as
   `B-baseline`; every revert target below is "the baseline value", read from
