@@ -876,10 +876,10 @@ func importParam(prefix string, k int, imp *int, params map[gateway.Param]int, o
 func afterCutoffPVParam(prefix string, k int, g scheduleGroupReq, params map[gateway.Param]int) *problem {
 	force := g.WorkMode == workModeForceCharge || g.WorkMode == workModeForceDischarge || g.WorkMode == workModeVPPDischarge
 	if g.AfterCutoff != nil && !force {
-		return badFieldPtr(prefix+".after_cutoff", "only force-charge and force-discharge windows accept it")
+		return badFieldPtr(prefix+".after_cutoff", "only force-charge, force-discharge and VPP discharge windows accept it")
 	}
 	if g.PV != nil && !force {
-		return badFieldPtr(prefix+".pv", "only force-charge and force-discharge windows accept it")
+		return badFieldPtr(prefix+".pv", "only force-charge, force-discharge and VPP discharge windows accept it")
 	}
 	if g.AfterCutoff != nil {
 		code, ok := afterCutoffCodesReverse[*g.AfterCutoff]
