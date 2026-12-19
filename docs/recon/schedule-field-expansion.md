@@ -4,7 +4,8 @@ Goal: collect the wire and device evidence needed to widen the set of
 per-window schedule fields foxess-local lets users edit safely. Today the
 writable set (`internal/gateway/params.go` SlotFields + limits) is:
 enabled, start/end, work mode, max/min SoC, force-discharge SoC and power,
-export limit, import limit. The candidates below are the ones with evidence
+export limit, import limit, after-cutoff action (force windows) and
+from-PV power. The candidates below are the ones with evidence
 gaps; closing a gap means meeting the acceptance criteria at the end.
 
 Evidence lives in two phases, because telemetry mode drops every write:
@@ -79,10 +80,10 @@ coincided with it — pace further calls >=2 s apart.
 | 1 | Isolated save: FD-window power 10500→9000 | A | Does a change-save faithfully carry its edit — the ghost-fdpwr=4250 / pre-edit-state ambiguity (§8) | done 2026-12-19 save 1: wire faithful (9000 on main+mirrors), store drops the edit |
 | 1b | Recall or repeat: what did the app show after the 2026-12-18 17:50 feed-in confirm (post-save list/detail state)? | none | Clean discriminator for the ghost hypotheses; zero instrumentation. The 17:49/17:50 screenshots are no longer on disk | pending |
 | 2 | After-cutoff label cycle on the FD row: three isolated saves Backup→Self-use→Feed-in, each from the previous save's result | A | Per-label wire code; whether Feed-in ever leaves 3 on an FD row (§8's undone probe) | A done with deviation 2026-12-19 saves 2/3/5: the cycle ran Standby→Back Up→Feed-in, not the planned Backup→Self-use→Feed-in — Standby=1, Back Up=3, Feed-in=3; the Self-use leg never ran as a change save (reset-on-reopen no-op), its code 3 standing from Test 1; B via op 3 |
-| 3 | Repeat the op-2 cycle in full mode, read-back row0 code after each | B | Whether the device distinguishes the labels at runtime, or only the app collapses them | B leg done 2026-12-19 (full-mode cycle, wire codes, 15200 r3); runtime distinction still unobserved - needs a cutoff event |
+| 3 | Repeat the op-2 cycle in full mode, read-back row0 code after each | B | Whether the device distinguishes the labels at runtime, or only the app collapses them | B leg done 2026-12-19 (full-mode cycle, wire codes, 15200 r3); runtime distinction still unobserved - needs a cutoff event; foxess-local now writes it: the writable subset is {standby, self-use}, Back Up and Feed-in Priority collapsing to self-use (their 15200 r3 follow-up is not replicated) |
 | 4 | Installer portal: dump the ChargingTime JSON (baseline) | — | Register map for the grid-charge flag (§8) | done 2026-12-19: dump in the portal findings above |
 | 5 | Isolated saves: charge-from-PV off, then on; installer JSON diff + burst after each | A+B | 57000 r6 encoding round-trip and retention | A partial 2026-12-19 save 6 (off leg: 57000 r6 20000→0; on leg skipped as a reset-on-reopen no-op); B retention closed 2026-12-19 (r6=0 held >=5 min at 20:33:47) |
-| 6 | Isolated save: charge-from-grid off; installer JSON diff + burst | A | Identifies the flag register the invisible 18:13 save touched | done 2026-12-19 save 8: fd_pwr (48010 slot-1 r6) 10500→0 in main+mirrors |
+| 6 | Isolated save: charge-from-grid off; installer JSON diff + burst | A | Identifies the flag register the invisible 18:13 save touched | closed: grid charge is the row +6 free-W word, 0 = off — 9310 rode as itself (2026-12-18); save 8: fd_pwr (48010 slot-1 r6) 10500→0 in main+mirrors |
 | 7 | Full-mode set export limit 4973 (or import 25001); read registers back **before** any further change | B | Rounding/scale step: does the device rewrite? (§8 "repeat with a read before reverting") | done 2026-12-19: window 4973 and global 5025 both held raw; no rounding step on either path |
 | 8 | Full-mode write min-SoC-on-grid 5 on one window; read 48010 back | B | Floor behaviour: refuse (exception), clamp, or hold | pending; 2026-12-19: the app floor of 11 belongs to the cutoff field and the min-SoC field was never reached - still untested |
 | 9 | Full-mode export limit on a **self-use** window; read 57000 r3:r4 back | B | Whether KH10 holds export on self-use groups at all (D-034) | reframed 2026-12-19: consumer app exposes no SU-row export limit (global only); wire target known (57250 r3:r4); device hold on SU groups testable only via a foxess-local write |
@@ -104,8 +105,9 @@ All five must hold for the candidate field:
 4. retention confirmed post-write in full mode;
 5. the out-of-range refusal shape known.
 
-Until then the field stays flagged-not-implemented, as after-cutoff action is
-today (§8).
+Until then the field stays flagged-not-implemented; after-cutoff action was
+the last one — the 2026-12-19 evidence (ops 2/3, B legs) closed it and
+foxess-local now writes it.
 
 ## Log
 

@@ -37,6 +37,9 @@ version; anything else bumps the patch version.
   when it did not: open only for as long as the capture needs. The
   Cloud page also gets its control: duration chips, capture toggle,
   live countdown and close.
+- Schedule windows: the after-cutoff action (standby / self-use) and the
+  from-PV flag are editable in the window editor; the force-charge row's
+  power control is labelled Charge from grid, matching the wire.
 
 ### Fixed
 
