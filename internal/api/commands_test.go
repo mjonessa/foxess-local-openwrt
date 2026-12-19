@@ -877,6 +877,113 @@ func TestPutScheduleAuditNoBaseline(t *testing.T) {
 	}
 }
 
+// scheduleForceGroups is the 8-group request the after-cutoff and
+// from-PV tests share: group 1 on as a force window, groups 2-8 off.
+func scheduleForceGroups() []scheduleGroupReq {
+	gs := make([]scheduleGroupReq, scheduleGroups)
+	for i := range gs {
+		gs[i] = scheduleGroupReq{
+			Index: i + 1, Enabled: i == 0, Start: tm1102, End: tm1159,
+			WorkMode: workModeForceCharge, MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 50, FdPwrW: 9000,
+		}
+	}
+	return gs
+}
+
+// checkSlotParam asserts one gateway param value for group 1 in a
+// validated schedule request.
+func checkSlotParam(t *testing.T, what string, params map[gateway.Param]int, f gateway.SlotField, want int) {
+	t.Helper()
+	if got := params[gateway.SlotParam(1, f)]; got != want {
+		t.Errorf("%s = %d, want %d", what, got, want)
+	}
+}
+
+// TestScheduleAfterCutoffAndPVWire: friendly names map onto the wire
+// codes; names the wire cannot distinguish are refused; the change
+// summary names both fields.
+func TestScheduleAfterCutoffAndPVWire(t *testing.T) {
+	req := scheduleRequest{Enabled: true, Groups: scheduleForceGroups()}
+	req.Groups[0].AfterCutoff = new("standby")
+	req.Groups[0].PV = new(true)
+	params, out, p := validateSchedule(req)
+	if p != nil {
+		t.Fatalf("valid request refused: %v", p)
+	}
+	checkSlotParam(t, "after_cutoff standby", params, gateway.SlotAfterAction, afterActionStandby)
+	checkSlotParam(t, "pv true", params, gateway.SlotPVCharge, pvChargeOnW)
+	if out.Groups[0].AfterCutoff == nil || *out.Groups[0].AfterCutoff != "standby" {
+		t.Errorf("read-back after_cutoff = %v", out.Groups[0].AfterCutoff)
+	}
+	if out.Groups[0].PV == nil || !*out.Groups[0].PV {
+		t.Errorf("read-back pv = %v", out.Groups[0].PV)
+	}
+
+	req.Groups[0].AfterCutoff = new("back-up")
+	if _, _, p := validateSchedule(req); p == nil {
+		t.Error("back-up must be refused: the wire collapses it into self-use")
+	}
+
+	req.Groups[0].AfterCutoff = new("self-use")
+	req.Groups[0].PV = new(false)
+	params, _, p = validateSchedule(req)
+	if p != nil {
+		t.Fatalf("valid request refused: %v", p)
+	}
+	checkSlotParam(t, "after_cutoff self-use", params, gateway.SlotAfterAction, afterActionSelfUse)
+	checkSlotParam(t, "pv false", params, gateway.SlotPVCharge, 0)
+
+	req.Groups[0].Enabled = false
+	_, out, p = validateSchedule(req)
+	if p != nil {
+		t.Fatalf("disabled group refused: %v", p)
+	}
+	if out.Groups[0].AfterCutoff != nil || out.Groups[0].PV != nil {
+		t.Error("disabled group must not carry after_cutoff/pv")
+	}
+
+	old := ScheduleGroup{
+		Index: 1, Enabled: true, Start: tm1102, End: tm1159, WorkMode: workModeForceCharge,
+		MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 50, FdPwrW: 9000,
+		AfterCutoff: new("standby"), PV: new(true),
+	}
+	next := old
+	next.AfterCutoff = new("self-use")
+	next.PV = new(false)
+	d := strings.Join(scheduleGroupDiff(old, next, nil, nil), "; ")
+	if !strings.Contains(d, "after cutoff") || !strings.Contains(d, "from-PV") {
+		t.Errorf("summary missing new fields: %q", d)
+	}
+}
+
+// TestSchedulePVSummaryDirection: the from-PV summary part names the
+// direction from both ends — turning an unknown flag on must not read
+// "unknown → off", and an omitted flag against a held false must not
+// read "off → on".
+func TestSchedulePVSummaryDirection(t *testing.T) {
+	base := ScheduleGroup{
+		Index: 1, Enabled: true, Start: tm1102, End: tm1159, WorkMode: workModeForceCharge,
+		MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 50, FdPwrW: 9000,
+	}
+
+	// held unknown, request turns PV on
+	old := base
+	next := base
+	next.PV = new(true)
+	d := strings.Join(scheduleGroupDiff(old, next, nil, nil), "; ")
+	if !strings.Contains(d, "from-PV unknown → on") {
+		t.Errorf("turning an unknown flag on: %q", d)
+	}
+
+	// held off, request omits pv: nothing turned on
+	old.PV = new(false)
+	next.PV = nil
+	d = strings.Join(scheduleGroupDiff(old, next, nil, nil), "; ")
+	if strings.Contains(d, "off → on") {
+		t.Errorf("omitted pv against held off must not claim a turn-on: %q", d)
+	}
+}
+
 // TestWriteBudgetAlerts (F2): a write refused by the hourly budget is
 // also a system alert (notified), naming the setting and the caller —
 // an automation that flips a setting too often is otherwise only a 429

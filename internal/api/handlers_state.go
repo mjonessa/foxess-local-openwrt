@@ -220,10 +220,22 @@ type ScheduleGroup struct {
 	PV           *bool `json:"pv,omitempty"`
 }
 
+// Wire codes for the after-cutoff action (48010 +8): the cloud's Back
+// Up and Feed in Priority options collapse to self-use on the wire
+// (profile §5), so only these two are offered.
+const (
+	afterActionStandby = 1
+	afterActionSelfUse = 3
+)
+
 // afterCutoffs names the +8 values (2026-11-18: the force charge's
 // "after charging cutoff" standby → self-use wrote 1 → 3; the force
 // discharge's self-use reads 3).
 var afterCutoffs = map[int]string{1: "standby", 3: workModeSelfUse}
+
+// afterCutoffCodesReverse is afterCutoffs inverted (1 -> "standby",
+// 3 -> "self-use"); the map literal order makes this deterministic.
+var afterCutoffCodesReverse = map[string]int{"standby": afterActionStandby, "self-use": afterActionSelfUse}
 
 // The force modes' schedule names, and the last minute of the day (the
 // default group's end).

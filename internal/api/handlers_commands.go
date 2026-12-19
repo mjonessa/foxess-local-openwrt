@@ -474,6 +474,16 @@ type scheduleGroupReq struct {
 	// ImportLimitW is the window's own import limit (its parameter
 	// block's r1:r2). Absent keeps what the inverter holds.
 	ImportLimitW *int `json:"import_limit_w,omitempty"`
+	// AfterCutoff is a force window's action once it reaches its cut-off
+	// SoC: "standby" (wire 1) or "self-use" (wire 3). The cloud's Back Up
+	// and Feed in Priority options collapse to 3 on the wire and their
+	// distinction rides a follow-up 15200 r3 request we do not replicate
+	// (profile §5), so only the two distinguished codes are offered.
+	// Absent keeps what the inverter holds.
+	AfterCutoff *string `json:"after_cutoff,omitempty"`
+	// PV is the window's from-PV power flag (57000+50·(k−1) r6:
+	// true = 20000, false = 0). Absent keeps what the inverter holds.
+	PV *bool `json:"pv,omitempty"`
 }
 
 // exportLimitNone is a window's "no export limit" (the cloud's value).
@@ -534,6 +544,10 @@ const (
 	socMaxPct     = 100
 	slotFdPwrMaxW = 10500
 )
+
+// pvChargeOnW is the from-PV power word's on value (the group
+// parameter block's r6: 0 = off).
+const pvChargeOnW = 20000
 
 // scheduleChangeSummary describes what a schedule save changes, for the
 // audit row: the master switch and each group's changed fields, old →
@@ -603,11 +617,28 @@ func scheduleGroupDiff(o, g ScheduleGroup, sentExport, sentImport map[int]int) [
 	if o.FdPwrW != g.FdPwrW {
 		parts = append(parts, fmt.Sprintf("G%d power %d W → %d W", g.Index, o.FdPwrW, g.FdPwrW))
 	}
+	parts = append(parts, schedulePointerFieldDiff(o, g)...)
 	if v, ok := sentExport[g.Index]; ok && limitLabel(v) != limitLabelPtr(o.ExportLimitW) {
 		parts = append(parts, fmt.Sprintf("G%d export limit %s → %s", g.Index, limitLabelPtr(o.ExportLimitW), limitLabel(v)))
 	}
 	if v, ok := sentImport[g.Index]; ok && limitLabel(v) != limitLabelPtr(o.ImportLimitW) {
 		parts = append(parts, fmt.Sprintf("G%d import limit %s → %s", g.Index, limitLabelPtr(o.ImportLimitW), limitLabel(v)))
+	}
+	return parts
+}
+
+// schedulePointerFieldDiff names a group's pointer-field changes (the
+// after-cutoff action and the from-PV flag); an end the request or the
+// stored read does not know reads "unknown".
+func schedulePointerFieldDiff(o, g ScheduleGroup) []string {
+	var parts []string
+	if (o.AfterCutoff == nil) != (g.AfterCutoff == nil) ||
+		(o.AfterCutoff != nil && g.AfterCutoff != nil && *o.AfterCutoff != *g.AfterCutoff) {
+		parts = append(parts, fmt.Sprintf("G%d after cutoff %s → %s", g.Index,
+			afterCutoffLabel(o.AfterCutoff), afterCutoffLabel(g.AfterCutoff)))
+	}
+	if (o.PV == nil) != (g.PV == nil) || (o.PV != nil && g.PV != nil && *o.PV != *g.PV) {
+		parts = append(parts, fmt.Sprintf("G%d from-PV %s", g.Index, boolFlipPtr(o.PV, g.PV)))
 	}
 	return parts
 }
@@ -618,6 +649,39 @@ func boolFlip(was bool) string {
 		return "on → off"
 	}
 	return "off → on"
+}
+
+// Summary label ends for optional pointer fields: an end the request
+// or the stored read does not know reads "unknown".
+const (
+	summaryUnknown = "unknown"
+	summaryOn      = "on"
+	summaryOff     = "off"
+)
+
+func afterCutoffLabel(v *string) string {
+	if v == nil {
+		return summaryUnknown
+	}
+	return *v
+}
+
+// boolFlipPtr names a pointer-flag flip old → new: each end reads from
+// its own value, so the direction follows the new value — turning an
+// unknown flag on reads "unknown → on", and an omitted flag against a
+// held false never claims a turn-on.
+func boolFlipPtr(was, now *bool) string {
+	return summaryEnd(was) + " → " + summaryEnd(now)
+}
+
+func summaryEnd(v *bool) string {
+	if v == nil {
+		return summaryUnknown
+	}
+	if *v {
+		return summaryOn
+	}
+	return summaryOff
 }
 
 // limitLabel names a window power limit (export or import);
@@ -714,6 +778,9 @@ func validateScheduleGroup(k int, g scheduleGroupReq) (map[gateway.Param]int, Sc
 	if g.FdPwrW < 0 || g.FdPwrW > slotFdPwrMaxW {
 		return nil, ScheduleGroup{}, 0, 0, badFieldPtr(prefix+".fd_pwr_w", "must be in 0..10500")
 	}
+	if p := afterCutoffPVParam(prefix, k, g, params); p != nil {
+		return nil, ScheduleGroup{}, 0, 0, p
+	}
 	if end <= start {
 		return nil, ScheduleGroup{}, 0, 0, badFieldPtr(prefix+".end", "end must be after start")
 	}
@@ -729,12 +796,7 @@ func validateScheduleGroup(k int, g scheduleGroupReq) (map[gateway.Param]int, Sc
 	} {
 		params[gateway.SlotParam(k, f)] = v
 	}
-	out.Enabled = true
-	out.WorkMode = g.WorkMode
-	out.MaxSocPct = g.MaxSocPct
-	out.MinSocOnGridPct = g.MinSocOnGridPct
-	out.FdSocPct = g.FdSocPct
-	out.FdPwrW = g.FdPwrW
+	fillEnabledGroup(g, &out)
 	return params, out, start, end, nil
 }
 
@@ -786,6 +848,50 @@ func importParam(prefix string, k int, imp *int, params map[gateway.Param]int, o
 	params[gateway.SlotParam(k, gateway.SlotImportLimit)] = v
 	out.ImportLimitW = &v
 	return nil
+}
+
+// afterCutoffPVParam validates a group's after-cutoff action and
+// from-PV flag into their gateway params; absent keeps what the
+// inverter holds. Only the two distinguished after-cutoff codes are
+// accepted — the cloud's Back Up and Feed in Priority options collapse
+// to self-use on the wire (profile §5).
+func afterCutoffPVParam(prefix string, k int, g scheduleGroupReq, params map[gateway.Param]int) *problem {
+	if g.AfterCutoff != nil {
+		code, ok := afterCutoffCodesReverse[*g.AfterCutoff]
+		if !ok {
+			return badFieldPtr(prefix+".after_cutoff", "must be \"standby\" or \"self-use\"")
+		}
+		params[gateway.SlotParam(k, gateway.SlotAfterAction)] = code
+	}
+	if g.PV != nil {
+		v := 0
+		if *g.PV {
+			v = pvChargeOnW
+		}
+		params[gateway.SlotParam(k, gateway.SlotPVCharge)] = v
+	}
+	return nil
+}
+
+// fillEnabledGroup copies the validated request fields into the
+// normalized read-back group for an enabled group: it echoes what was
+// sent, and an absent after-cutoff / from-PV field leaves the read-back
+// unset (the inverter keeps what it holds).
+func fillEnabledGroup(g scheduleGroupReq, out *ScheduleGroup) {
+	out.Enabled = true
+	out.WorkMode = g.WorkMode
+	out.MaxSocPct = g.MaxSocPct
+	out.MinSocOnGridPct = g.MinSocOnGridPct
+	out.FdSocPct = g.FdSocPct
+	out.FdPwrW = g.FdPwrW
+	if g.AfterCutoff != nil {
+		name := *g.AfterCutoff
+		out.AfterCutoff = &name
+	}
+	if g.PV != nil {
+		v := *g.PV
+		out.PV = &v
+	}
 }
 
 // badFieldPtr is badField with a pointer (the validate helpers
