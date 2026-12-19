@@ -420,6 +420,7 @@ func (rt *rtCommand) pending() PendingCommand {
 // slot is one decoded schedule group (10 registers on the wire).
 type slot struct {
 	en, start, end, wm, maxsoc, minsoc, fdsoc, fdpwr int
+	afteraction                                      int // -1 = absent: preserve the read
 }
 
 // hhmmMax is the largest valid packed HHMM (23:59).
@@ -440,6 +441,10 @@ func parseSlots(c Command) []slot {
 		s.minsoc = g(SlotMinSoc)
 		s.fdsoc = g(SlotFdSoc)
 		s.fdpwr = g(SlotFdPwr)
+		s.afteraction = -1
+		if v, ok := c.Params[SlotParam(k+1, SlotAfterAction)]; ok {
+			s.afteraction = v
+		}
 	}
 	return slots
 }
@@ -492,6 +497,8 @@ func scheduleParamKeys() map[Param]bool {
 		}
 		keys[SlotParam(k+1, SlotExportLimit)] = true
 		keys[SlotParam(k+1, SlotImportLimit)] = true
+		keys[SlotParam(k+1, SlotAfterAction)] = true
+		keys[SlotParam(k+1, SlotPVCharge)] = true
 	}
 	return keys
 }
@@ -508,6 +515,21 @@ func validateLimitParams(c Command) error {
 			if err := rangeInt(fmt.Sprintf("%d_import", k+1), v, 0, groupLimitMax); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// validateScheduleExtras checks the optional after-action and from-PV
+// words (C-003): the wire distinguishes only 1 and 3 after cut-off,
+// and only 0 / 20000 for from-PV power.
+func validateScheduleExtras(c Command) error {
+	for k := range slotCount {
+		if v, ok := c.Params[SlotParam(k+1, SlotAfterAction)]; ok && v != 1 && v != 3 {
+			return fmt.Errorf("%w: %d_afteraction = %d, want 1 or 3", ErrOutOfRange, k+1, v)
+		}
+		if v, ok := c.Params[SlotParam(k+1, SlotPVCharge)]; ok && v != 0 && v != 20000 {
+			return fmt.Errorf("%w: %d_pv = %d, want 0 or 20000", ErrOutOfRange, k+1, v)
 		}
 	}
 	return nil
@@ -605,6 +627,9 @@ func validateSchedule(c Command) error {
 		return err
 	}
 	if err := validateLimitParams(c); err != nil {
+		return err
+	}
+	if err := validateScheduleExtras(c); err != nil {
 		return err
 	}
 	slots := parseSlots(c)

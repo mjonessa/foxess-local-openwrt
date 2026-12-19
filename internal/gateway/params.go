@@ -78,6 +78,19 @@ var SlotExportLimit = SlotField{"export"}
 // the inverter holds.
 var SlotImportLimit = SlotField{"import"}
 
+// SlotAfterAction is a force window's action once it reaches its cut-off
+// SoC (the 48010 row's +8 word): wire code 1 = standby, 3 = self-use.
+// The cloud's Back Up and Feed in Priority options collapse to 3 and
+// their distinction rides a follow-up 15200 r3 request whose device
+// role is open (profile §5), so foxess-local offers only the two codes
+// the wire distinguishes. Optional: absent preserves the read value.
+var SlotAfterAction = SlotField{"afteraction"}
+
+// SlotPVCharge is a group's from-PV power (r6 of its parameter block,
+// 57000 + 50·(k−1)): 20000 = on, 0 = off (profile §5). Optional:
+// absent keeps what the inverter holds.
+var SlotPVCharge = SlotField{"pv"}
+
 // SlotFields are every slot field, in wire order.
 var SlotFields = []SlotField{SlotEnabled, SlotStart, SlotEnd, SlotWorkMode, SlotMaxSoc, SlotMinSoc, SlotFdSoc, SlotFdPwr}
 
