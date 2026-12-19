@@ -759,7 +759,10 @@ observation only.
       if the list initializes from a device mirror, Self-use there is
       not proof against store-side persistence, since telemetry mode
       never moves the device. One further change-save, watched on the
-      wire, remains decisive. A raw-register
+      wire, remains decisive. 2026-12-19 store-state evidence, not
+      resolution: scheduler/get under installer credentials shows every
+      fdpwr at 10500 — the ghost is not in the cloud store now; it was
+      transient or already cleaned. A raw-register
       read adds nothing (the device side is already attested at 48066
       by the gateway registers read-back). Optional probe left undone:
       an FD-row label cycle (Backup/Self-use/Feed-in on the discharging
@@ -781,9 +784,28 @@ observation only.
       collapsed enum (standby=1, every other observed label=3), but the
       cloud API shape is unobserved (scheduler/get never answered) and the
       sim/integration contract has no field for it. Flagged, not
-      implemented.
+      implemented. 2026-12-19: scheduler/get answers under installer
+      credentials; the union of its six entry schemas (enable, start/end
+      H+M, workMode, minsocongrid, fdsoc, fdpwr, maxsoc) carries no
+      after-cutoff field. Leading hypothesis, unproven: the app submits the
+      code client-side and the cloud store drops it — supported by that
+      absence, the reset-on-reopen (18:09) and the collapsed {1,3} wire
+      enum; op 1's post-save store poll is the confirmation test. Lean, not
+      decisive: no entry carries workMode Feedin although the 17:50 edit
+      targeted feed-in priority near entry 4's window (H2: the Confirm
+      submitted without the edit); modeList gives the canonical cloud label
+      set (Back Up / Feed-in Priority / Self Use …) to map against the wire
+      codes.
 - [ ] Grid-charge-disable flag register (ChargingTime group; ask owner to
-      dump the installer ChargingTime JSON).
+      dump the installer ChargingTime JSON). 2026-12-19: dumped via
+      setting/get key k121__charge_time — grid_flag1/2 plus start/end
+      time1/2, all zero/false on this site; the PV-side flag is not in this
+      family (pv_flag, pv_time, charging_time keys reject). The wire
+      encoding remains 57000 r6.
+- [ ] Per-window export/import limits in the cloud store: absent from
+      scheduler/get entries (2026-12-19) and from probed setting keys and
+      scheduler/limit/get — likely app-side until save, like the after-cutoff
+      code, or stored on an unprobed endpoint.
 - [ ] Limit-rounding step (set e.g. export 4973 → observe device rewrite).
       2026-11-16: fn10 41023 = [0, 4973] was accepted and echoed verbatim,
       but nothing read 41023 before the revert, so it remains open (repeat
