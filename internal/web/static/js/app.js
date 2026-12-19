@@ -4444,6 +4444,14 @@ document.addEventListener("change", (e) => {
     const force = FORCE_MODES.includes(e.target.value);
     g.querySelectorAll(".force").forEach((el) => { el.hidden = !force; });
     g.className = g.className.replace(/k-\w+/, "k-" + schedKind(e.target.value));
+    // keep the force-row labels truthful until the next render: the power
+    // label and the solar checkbox label follow the mode now (greptile
+    // P2, 2026-12-20).
+    const chgNow = e.target.value === "force-charge";
+    const powLab = g.querySelector('input[name$="-fdpwr"]')?.closest("label");
+    if (powLab?.firstChild) powLab.firstChild.textContent = chgNow ? tr("Charge from grid") : tr("Power");
+    const pvLab = g.querySelector('input[name$="-pv"]')?.closest("label");
+    if (pvLab?.lastChild) pvLab.lastChild.textContent = " " + (chgNow ? tr("Charge from solar") : tr("Discharge with solar"));
   }
 });
 
