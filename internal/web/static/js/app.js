@@ -2466,20 +2466,21 @@ function fmtLimitW(w) {
   return (w / 1000).toLocaleString(locale(), { maximumFractionDigits: 1 }) + " kW";
 }
 
-// schedDetail: a force window's settings the FoxESS app owns (read-only
-// here; saving the schedule keeps them): what happens at the target,
-// grid charging (power 0 = off), PV. The window's own limits live in
-// the summary and the editor, for every mode.
-function schedDetail(g) {
+// schedDetail: a force window's detail line: what happens at the
+// target, grid charging (power 0 = off), PV, and — for a charge
+// window — how the app's priority options read on the wire. The
+// window's own limits live in the summary and the editor, for every
+// mode.
+function schedDetail(g, chg) {
   if (!FORCE_MODES.includes(g.work_mode)) return "";
-  const chg = g.work_mode === "force-charge";
   const items = [];
   if (g.work_mode === "vpp-discharge") items.push(tr("set by a virtual power plant (work mode 9)"));
   if (g.after_cutoff) items.push(tr("after the target: {mode}", { mode: SCHED_TEXT[g.after_cutoff] ?? g.after_cutoff }));
   if (chg) items.push(g.fd_pwr_w > 0 ? tr("charges from the grid") : tr("no charging from the grid"));
   if (g.pv != null) items.push(chg ? (g.pv ? tr("charges from solar") : tr("no charging from solar")) : (g.pv ? tr("discharges with solar") : tr("solar not used")));
+  if (chg) items.push(tr("The FoxESS app's Back up and Feed in priority options collapse to Self-use on the wire; foxess-local does not replicate their follow-up request."));
   if (!items.length) return "";
-  return `<p class="muted small g-detail">${items.map(esc).join(" · ")}<br><span>${esc(tr("Set in the FoxESS app; saving here keeps them."))}</span></p>`;
+  return `<p class="muted small g-detail">${items.map(esc).join(" · ")}</p>`;
 }
 
 // schedDefault: the default group (the cloud's "remaining time" mode) —
@@ -2513,6 +2514,12 @@ function schedGroup(g, gap) {
   const on = g.enabled;
   const dis = on ? "" : " disabled";
   const force = FORCE_MODES.includes(g.work_mode);
+  const chg = g.work_mode === "force-charge";
+  // the after-cutoff action the inverter holds: the select needs a
+  // matching selected attribute, or the browser renders the first
+  // option ("standby") while data-init claims otherwise — an
+  // untouched save would then rewrite the held action (scheduleBody)
+  const afterInit = g.after_cutoff ?? "self-use";
   const modes = g.work_mode === "vpp-discharge" ? [...SCHED_MODES, "vpp-discharge"] : SCHED_MODES;
   // the window's own export/import limits (its parameter block, not the
   // inverter's): empty is none; sent only when they change (scheduleBody)
@@ -2540,9 +2547,16 @@ function schedGroup(g, gap) {
       </div>
       <div class="fields two force"${force ? "" : " hidden"}>
         <label>${esc(tr("Target SoC"))}<span class="unit-in"><input type="number" inputmode="numeric" min="10" max="100" name="g${i}-fdsoc" value="${g.fd_soc_pct}"${dis}><span>%</span></span></label>
-        <label>${esc(tr("Power"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="10500" step="1" name="g${i}-fdpwr" value="${g.fd_pwr_w}"${dis}><span>W</span></span></label>
+        <label>${esc(chg ? tr("Charge from grid") : tr("Power"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="10500" step="1" name="g${i}-fdpwr" value="${g.fd_pwr_w}"${dis}><span>W</span></span></label>
       </div>
-      ${schedDetail(g)}
+      <div class="fields two force"${force ? "" : " hidden"}>
+        <label>${esc(tr("After cutoff"))}<select name="g${i}-after" data-held="${esc(g.after_cutoff ?? "")}" data-init="${esc(afterInit)}"${dis}>
+          <option value="standby"${afterInit === "standby" ? " selected" : ""}>${esc(tr("Standby"))}</option>
+          <option value="self-use"${afterInit === "self-use" ? " selected" : ""}>${esc(tr("Self-use"))}</option>
+        </select></label>
+        <label><input type="checkbox" name="g${i}-pv" data-held="${g.pv == null ? "" : (g.pv ? "1" : "0")}" data-init="${g.pv == null ? "0" : (g.pv ? "1" : "0")}"${dis}${g.pv ? " checked" : ""}> ${esc(chg ? tr("Charge from solar") : tr("Discharge with solar"))}</label>
+      </div>
+      ${schedDetail(g, chg)}
     </details>
   </div>`;
 }
@@ -4201,6 +4215,24 @@ function scheduleBody(f) {
     let importLimit;
     const imp = q("imp");
     if (enabled && imp && imp.value.trim() !== "") importLimit = iv(imp);
+    // a force window's after-cutoff action and from-PV flag: sent when
+    // the inverter's held value is known (the cloud pushes the full
+    // table), otherwise only once the control moved away from its
+    // rendered initial state — never turn an unknown flag off by
+    // accident. forceRow re-reads the mode select: it may have changed
+    // since render.
+    const forceRow = FORCE_MODES.includes(q("mode").value);
+    const afterSel = q("after");
+    const pvBox = q("pv");
+    let afterCutoff, pv;
+    if (enabled && forceRow && afterSel) {
+      const held = afterSel.dataset.held;
+      if (held !== "" || afterSel.value !== afterSel.dataset.init) afterCutoff = afterSel.value;
+    }
+    if (enabled && forceRow && pvBox) {
+      const held = pvBox.dataset.held;
+      if (held !== "" || (pvBox.checked ? "1" : "0") !== pvBox.dataset.init) pv = pvBox.checked;
+    }
     groups.push({
       index: i,
       enabled,
@@ -4213,6 +4245,8 @@ function scheduleBody(f) {
       fd_pwr_w: enabled ? iv(q("fdpwr")) : 0,
       ...(exportLimit != null ? { export_limit_w: exportLimit } : {}),
       ...(importLimit != null ? { import_limit_w: importLimit } : {}),
+      ...(afterCutoff != null ? { after_cutoff: afterCutoff } : {}),
+      ...(pv != null ? { pv } : {}),
     });
   }
   return { enabled: f.querySelector('[name="enabled"]')?.checked ?? false, groups };
@@ -4408,7 +4442,7 @@ document.addEventListener("change", (e) => {
     if (e.target.checked) g.querySelector("details").open = true;
   } else if (e.target.name?.endsWith("-mode")) {
     const force = FORCE_MODES.includes(e.target.value);
-    g.querySelector(".force").hidden = !force;
+    g.querySelectorAll(".force").forEach((el) => { el.hidden = !force; });
     g.className = g.className.replace(/k-\w+/, "k-" + schedKind(e.target.value));
   }
 });
