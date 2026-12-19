@@ -665,7 +665,7 @@ func (s *Server) groupParams(groups []ScheduleGroup) {
 			case 0:
 				pv := false
 				groups[i].PV = &pv
-			case 20000:
+			case pvChargeOnW:
 				pv := true
 				groups[i].PV = &pv
 			}
