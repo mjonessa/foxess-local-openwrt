@@ -553,10 +553,11 @@ const pvChargeOnW = 20000
 // audit row: the master switch and each group's changed fields, old →
 // new. A group that stays off contributes nothing — an off group's
 // stored fields are placeholders — and an on/off flip is reported as
-// such. sent carries the request's export and import limits: the
-// read-back omits
-// them, and an absent limit keeps what the inverter holds. An empty
-// old schedule means no baseline is known (not "off"): no diff.
+// such. sent carries what the request explicitly set per group: the
+// window limits' values and the presence of the optional after-cutoff
+// / from-PV fields — the read-back omits them, and an absent field
+// keeps what the inverter holds. An empty old schedule means no
+// baseline is known (not "off"): no diff.
 func scheduleChangeSummary(old, next Schedule, sent []scheduleGroupReq) string {
 	var parts []string
 	// old.Enabled is "off" only against a known table: an empty old
@@ -570,6 +571,8 @@ func scheduleChangeSummary(old, next Schedule, sent []scheduleGroupReq) string {
 	}
 	sentExport := make(map[int]int, len(sent)) // index → limit; only explicit ones
 	sentImport := make(map[int]int, len(sent))
+	sentAfter := make(map[int]bool, len(sent)) // index → after_cutoff explicitly sent
+	sentPV := make(map[int]bool, len(sent))    // index → pv explicitly sent
 	for i := range sent {
 		if sent[i].ExportLimitW != nil {
 			sentExport[sent[i].Index] = *sent[i].ExportLimitW
@@ -577,13 +580,19 @@ func scheduleChangeSummary(old, next Schedule, sent []scheduleGroupReq) string {
 		if sent[i].ImportLimitW != nil {
 			sentImport[sent[i].Index] = *sent[i].ImportLimitW
 		}
+		if sent[i].AfterCutoff != nil {
+			sentAfter[sent[i].Index] = true
+		}
+		if sent[i].PV != nil {
+			sentPV[sent[i].Index] = true
+		}
 	}
 	for _, g := range next.Groups {
 		o, ok := oldByIndex[g.Index]
 		if !ok {
 			continue
 		}
-		parts = append(parts, scheduleGroupDiff(o, g, sentExport, sentImport)...)
+		parts = append(parts, scheduleGroupDiff(o, g, sentExport, sentImport, sentAfter, sentPV)...)
 	}
 	return strings.Join(parts, "; ")
 }
@@ -591,7 +600,7 @@ func scheduleChangeSummary(old, next Schedule, sent []scheduleGroupReq) string {
 // scheduleGroupDiff names one group's changes, old → new. An on/off
 // flip is its only part (an off group's other fields are placeholders);
 // two off groups contribute nothing.
-func scheduleGroupDiff(o, g ScheduleGroup, sentExport, sentImport map[int]int) []string {
+func scheduleGroupDiff(o, g ScheduleGroup, sentExport, sentImport map[int]int, sentAfter, sentPV map[int]bool) []string {
 	if o.Enabled != g.Enabled {
 		return []string{fmt.Sprintf("G%d %s", g.Index, boolFlip(o.Enabled))}
 	}
@@ -617,7 +626,7 @@ func scheduleGroupDiff(o, g ScheduleGroup, sentExport, sentImport map[int]int) [
 	if o.FdPwrW != g.FdPwrW {
 		parts = append(parts, fmt.Sprintf("G%d power %d W → %d W", g.Index, o.FdPwrW, g.FdPwrW))
 	}
-	parts = append(parts, schedulePointerFieldDiff(o, g)...)
+	parts = append(parts, schedulePointerFieldDiff(o, g, sentAfter, sentPV)...)
 	if v, ok := sentExport[g.Index]; ok && limitLabel(v) != limitLabelPtr(o.ExportLimitW) {
 		parts = append(parts, fmt.Sprintf("G%d export limit %s → %s", g.Index, limitLabelPtr(o.ExportLimitW), limitLabel(v)))
 	}
@@ -628,16 +637,20 @@ func scheduleGroupDiff(o, g ScheduleGroup, sentExport, sentImport map[int]int) [
 }
 
 // schedulePointerFieldDiff names a group's pointer-field changes (the
-// after-cutoff action and the from-PV flag); an end the request or the
-// stored read does not know reads "unknown".
-func schedulePointerFieldDiff(o, g ScheduleGroup) []string {
+// after-cutoff action and the from-PV flag), gated on the request
+// having sent them: an omitted field keeps what the inverter holds and
+// summarizes nothing, like the window limits. An end the request or
+// the stored read does not know reads "unknown".
+func schedulePointerFieldDiff(o, g ScheduleGroup, sentAfter, sentPV map[int]bool) []string {
 	var parts []string
-	if (o.AfterCutoff == nil) != (g.AfterCutoff == nil) ||
-		(o.AfterCutoff != nil && g.AfterCutoff != nil && *o.AfterCutoff != *g.AfterCutoff) {
+	if sentAfter[g.Index] &&
+		((o.AfterCutoff == nil) != (g.AfterCutoff == nil) ||
+			(o.AfterCutoff != nil && g.AfterCutoff != nil && *o.AfterCutoff != *g.AfterCutoff)) {
 		parts = append(parts, fmt.Sprintf("G%d after cutoff %s → %s", g.Index,
 			afterCutoffLabel(o.AfterCutoff), afterCutoffLabel(g.AfterCutoff)))
 	}
-	if (o.PV == nil) != (g.PV == nil) || (o.PV != nil && g.PV != nil && *o.PV != *g.PV) {
+	if sentPV[g.Index] &&
+		((o.PV == nil) != (g.PV == nil) || (o.PV != nil && g.PV != nil && *o.PV != *g.PV)) {
 		parts = append(parts, fmt.Sprintf("G%d from-PV %s", g.Index, boolFlipPtr(o.PV, g.PV)))
 	}
 	return parts

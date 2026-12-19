@@ -950,7 +950,8 @@ func TestScheduleAfterCutoffAndPVWire(t *testing.T) {
 	next := old
 	next.AfterCutoff = new("self-use")
 	next.PV = new(false)
-	d := strings.Join(scheduleGroupDiff(old, next, nil, nil), "; ")
+	sent := map[int]bool{1: true} // the request sent both fields for group 1
+	d := strings.Join(scheduleGroupDiff(old, next, nil, nil, sent, sent), "; ")
 	if !strings.Contains(d, "after cutoff") || !strings.Contains(d, "from-PV") {
 		t.Errorf("summary missing new fields: %q", d)
 	}
@@ -970,7 +971,7 @@ func TestSchedulePVSummaryDirection(t *testing.T) {
 	old := base
 	next := base
 	next.PV = new(true)
-	d := strings.Join(scheduleGroupDiff(old, next, nil, nil), "; ")
+	d := strings.Join(scheduleGroupDiff(old, next, nil, nil, nil, map[int]bool{1: true}), "; ")
 	if !strings.Contains(d, "from-PV unknown → on") {
 		t.Errorf("turning an unknown flag on: %q", d)
 	}
@@ -978,9 +979,31 @@ func TestSchedulePVSummaryDirection(t *testing.T) {
 	// held off, request omits pv: nothing turned on
 	old.PV = new(false)
 	next.PV = nil
-	d = strings.Join(scheduleGroupDiff(old, next, nil, nil), "; ")
+	d = strings.Join(scheduleGroupDiff(old, next, nil, nil, nil, nil), "; ")
 	if strings.Contains(d, "off → on") {
 		t.Errorf("omitted pv against held off must not claim a turn-on: %q", d)
+	}
+}
+
+// TestSchedulePVSummaryOmittedFields: a request that omits after_cutoff
+// and pv for a group whose held values are known must produce no
+// summary part for them — the default group has no PV control by
+// design, so an ungated diff logged a phantom "on → unknown" flip on
+// every save (devui, 2026-12-19).
+func TestSchedulePVSummaryOmittedFields(t *testing.T) {
+	held := ScheduleGroup{
+		Index: 1, Enabled: true, Start: tm1102, End: tm1159, WorkMode: workModeForceCharge,
+		MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 50, FdPwrW: 9000,
+		AfterCutoff: new("standby"), PV: new(true),
+	}
+	// the request omitted both fields: normalization leaves the
+	// read-back nil for them while the held table keeps its values
+	next := held
+	next.AfterCutoff = nil
+	next.PV = nil
+	d := strings.Join(scheduleGroupDiff(held, next, nil, nil, nil, nil), "; ")
+	if d != "" {
+		t.Errorf("omitted fields must not summarize: %q", d)
 	}
 }
 
