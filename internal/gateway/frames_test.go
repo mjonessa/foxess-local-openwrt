@@ -667,11 +667,30 @@ func TestDeviceLeadByFunction(t *testing.T) {
 func TestScheduleAfterActionAndPVWords(t *testing.T) {
 	clk := &vclock{now: fixedNow()}
 	gw, _ := newTestGW(t, clk)
-	cur := seedGroupParam(currentSet(), 35000) // group-1 r6 stays at the captured 20000
+	cur := currentSet()
+	// deliberate deviations from the capture: slot 1's held +8 becomes 1,
+	// so the command's 3 cannot be confused with preservation, and slot
+	// 2's becomes 1, so the preserve loop compares 1 against 1 and a
+	// zeroing regression fails.
+	forceHeld8(cur, 0, 1)
+	forceHeld8(cur, 1, 1)
+	cur = seedGroupParam(cur, 35000) // group-1 r6 stays at the captured 20000
 
 	afterActionWord(t, gw, cur)
 	pvChargeWord(t, gw, cur)
 	scheduleExtrasRejectBadValues(t, gw, cur)
+}
+
+// forceHeld8 overwrites group k's (0-based) held +8 word in a current
+// set — the fixture's deliberate deviation, so the held value differs
+// from both the command's after-action and from zero.
+func forceHeld8(cur []RegisterValue, k int, v uint16) {
+	a := regAddr(regSlotTable + slotRegs*k + slotUndoc8)
+	for i := range cur {
+		if cur[i].Addr == a {
+			cur[i].Value = v
+		}
+	}
 }
 
 // afterActionWord checks the 48010 row's +8 word: the command's
