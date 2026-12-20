@@ -2522,7 +2522,9 @@ function schedGroup(g, gap) {
   const afterInit = g.after_cutoff ?? "self-use";
   const modes = g.work_mode === "vpp-discharge" ? [...SCHED_MODES, "vpp-discharge"] : SCHED_MODES;
   // the window's own export/import limits (its parameter block, not the
-  // inverter's): empty is none; sent only when they change (scheduleBody)
+  // inverter's): the field shows the held value as read, the 100000
+  // sentinel included; an unread block is labelled "not read yet"; sent
+  // only when they change (scheduleBody)
   const limited = g.export_limit_w != null && g.export_limit_w < 99999;
   const imited = g.import_limit_w != null && g.import_limit_w < 99999;
   const summary = on
@@ -2542,8 +2544,8 @@ function schedGroup(g, gap) {
         <label>${esc(tr("Min SoC on grid"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100" name="g${i}-minsoc" value="${g.min_soc_on_grid_pct}"${dis}><span>%</span></span></label>
       </div>
       <div class="fields two">
-        <label>${esc(tr("Export limit"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100000" step="1" name="g${i}-exp" value="${limited ? g.export_limit_w : ""}" placeholder="${esc(tr("no limit"))}" data-held="${g.export_limit_w ?? ""}"${dis}><span>W</span></span></label>
-        <label>${esc(tr("Import limit"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100000" step="1" name="g${i}-imp" value="${imited ? g.import_limit_w : ""}"${dis}><span>W</span></span></label>
+        <label>${esc(tr("Export limit"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100000" step="1" name="g${i}-exp" value="${g.export_limit_w ?? ""}" placeholder="${esc(g.export_limit_w == null ? tr("not read yet") : tr("no limit"))}" data-held="${g.export_limit_w ?? ""}"${dis}><span>W</span></span></label>
+        <label>${esc(tr("Import limit"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100000" step="1" name="g${i}-imp" value="${g.import_limit_w ?? ""}" placeholder="${esc(g.import_limit_w == null ? tr("not read yet") : "")}"${dis}><span>W</span></span></label>
       </div>
       <div class="fields two force"${force ? "" : " hidden"}>
         <label>${esc(tr("Target SoC"))}<span class="unit-in"><input type="number" inputmode="numeric" min="10" max="100" name="g${i}-fdsoc" value="${g.fd_soc_pct}"${dis}><span>%</span></span></label>
@@ -2554,7 +2556,7 @@ function schedGroup(g, gap) {
           <option value="standby"${afterInit === "standby" ? " selected" : ""}>${esc(tr("Standby"))}</option>
           <option value="self-use"${afterInit === "self-use" ? " selected" : ""}>${esc(tr("Self-use"))}</option>
         </select></label>
-        <label><input type="checkbox" name="g${i}-pv" data-held="${g.pv == null ? "" : (g.pv ? "1" : "0")}" data-init="${g.pv == null ? "0" : (g.pv ? "1" : "0")}"${dis}${g.pv ? " checked" : ""}> ${esc(chg ? tr("Charge from solar") : tr("Discharge with solar"))}</label>
+        <label class="row"><input type="checkbox" name="g${i}-pv" data-held="${g.pv == null ? "" : (g.pv ? "1" : "0")}" data-init="${g.pv == null ? "0" : (g.pv ? "1" : "0")}"${dis}${g.pv ? " checked" : ""}> ${esc(chg ? tr("Charge from solar") : tr("Discharge with solar"))}</label>
       </div>
       ${schedDetail(g, chg)}
     </details>

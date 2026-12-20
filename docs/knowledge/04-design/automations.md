@@ -195,7 +195,9 @@ apart from the inverter's own (41023). foxess-local showed it read-only.
   (profile §8) before automations rely on it.
 - The Schedule page has an "Export limit" field on each window (empty:
   none; cleared: back to none) and an "Import limit" field (empty:
-  keeps the held value).
+  keeps the held value). The field shows the held value as read, the
+  100000 sentinel included; an unread block is labelled "not read
+  yet" rather than shown blank (2026-12-20).
 **Rejected**: changing the inverter's export limit (41023) for the
 window: it is the site's legal limit (here 5 kW), and a foxess-local or
 sidecar that stops would leave it changed.

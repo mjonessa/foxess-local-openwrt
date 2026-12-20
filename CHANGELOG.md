@@ -41,8 +41,19 @@ version; anything else bumps the patch version.
   from-PV flag are editable in the window editor; the force-charge row's
   power control is labelled Charge from grid, matching the wire.
 
+### Changed
+
+- The schedule windows' limit fields show the value the inverter
+  holds, the 100000 "none" sentinel included, instead of leaving the
+  box blank; a group whose parameter block has not been read is
+  labelled "not read yet" rather than passing blank or "no limit"
+  off as a state.
+
 ### Fixed
 
+- The from-solar checkbox in a schedule window's editor displayed above
+  its label instead of beside it: the label lacked the row modifier the
+  form's other checkbox labels use.
 - A window's recording ends at its deadline even with no endpoint
   read: a claim-aware sweep runs on a tick, replacing the command-layer
   watcher that stopped the shared capturer on every maintenance close
