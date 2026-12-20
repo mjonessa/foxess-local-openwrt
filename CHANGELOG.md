@@ -20,6 +20,16 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+### Changed
+
+- Adopted prox v0.1.0, the first tagged release: upstream-mirroring
+  handshake pipeline (negotiated selection, cert identity/structure
+  mirroring, RSA/ECDSA leaf choice), evidence-based reject labelling and
+  both-leg capture; conformance suite re-run green against the new pin.
+- the previous pseudo-version pin (`359e3da`) is no longer reachable
+  from any ref in the rewritten public history; moving to the `v0.1.0`
+  tag retires that resolution risk for clean clones.
+
 ## [v0.9.0] - 2026-12-20
 
 ### Added

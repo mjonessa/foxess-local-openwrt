@@ -120,8 +120,10 @@ configured gateway:
 The frame service is built on the published `github.com/nicois/prox`
 package; do not reimplement TPROXY/TLS/relay plumbing.
 
-- `go.mod` requires a pseudo-version (no release tag yet). Upgrade with
-  `go get github.com/nicois/prox@<tag|commit>`.
+- `go.mod` requires the tagged release `v0.1.0` (the squashed publish of
+  the private history, 2026-12-20). Upgrade with
+  `go get github.com/nicois/prox@<tag|commit>` and re-run
+  `test/proxconformance`.
 - `internal/proxpin` reads the version from the build info.
 - The conformance suite (`test/proxconformance`) pins the adoption
   requirements against that version.

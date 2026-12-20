@@ -8,18 +8,19 @@ evidence, not an assumption — a later upgrade re-runs this same gate.
 ## Pinned prox
 
 - module: the published `github.com/nicois/prox`, required in `go.mod` as
-  `v0.0.0-20261113075658-359e3da207e2` (commit `359e3da`, the public
-  repository's "initial commit"; no release tag yet). Its tree is
-  identical to the local v0.1.0 publish commit `a93e083` the suite was
-  run against before (tree `d3b90d1`, compared 2026-11-17), the squashed
-  publish of `8d68f0e`, whose range since the previous pin implements
+  `v0.1.0` (tag on `fb7e899`; tree `817d13c`, identical to the local
+  private HEAD). Re-run green 2026-12-21 against this pin: the same
+  PASS/SKIP set as below. The previous pin,
+  `v0.0.0-20261113075658-359e3da207e2` (`359e3da`, the pre-tag public
+  initial commit), was the squashed publish of `8d68f0e`, whose range
+  since the pin before it implements
   the [gap
   clarification](../../docs/positions/2026-11-10-prox-v0.1.0-gap-clarification.md)
   items: consumer-owned rules mode (R13), opt-in capture payload (R6a),
   hook-drop chunk length, s2c cap losses on the capture stream. Phase 1
   + Phase 2 (serve mode, hold, leaf selector, typed events).
 - `internal/proxpin` reads the version from the build info, so the app's
-  version stamp (`…-prox-359e3da`), this suite's skip reasons and
+  version stamp (`…-prox-v0.1.0`), this suite's skip reasons and
   `go.mod` cannot disagree.
 
 ## Results (against the pinned commit)
