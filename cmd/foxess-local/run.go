@@ -39,6 +39,7 @@ import (
 	"foxesslocal/internal/fwstore"
 	"foxesslocal/internal/gateway"
 	"foxesslocal/internal/guard"
+	"foxesslocal/internal/leafhint"
 	"foxesslocal/internal/liveness"
 	"foxesslocal/internal/mcp"
 	"foxesslocal/internal/notify"
@@ -169,6 +170,16 @@ func attachCapture(p *prox.Prox, st *store.Store, chunkBytesHours int) {
 	st.AttachRegistry(p.Capture)
 }
 
+// installIdentityHint wires the captured cloud leaf identity onto local
+// sessions (tls.identity_hint); the posture gate keeps live mirroring in
+// charge whenever an upstream leg exists.
+func installIdentityHint(p *prox.Prox, h *handle) {
+	p.SetLeafSelector(leafhint.New(p.Leaves, func() bool {
+		pol := h.posture()
+		return pol.Mode != policy.ModeOff || pol.Window
+	}, func(kind, detail string) { h.st.RecordAudit(h.clk(), kind, detail) }, nil).Fn())
+}
+
 func run(cfg *config.Config, opts ...runOption) (*handle, error) {
 	o := &runOpts{}
 	for _, f := range opts {
@@ -176,6 +187,20 @@ func run(cfg *config.Config, opts ...runOption) (*handle, error) {
 	}
 	clk := time.Now
 
+	h, err := startupHandle(cfg, o, clk)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.buildHTTP(cfg, h.tok); err != nil {
+		_ = h.st.Close()
+		return nil, err
+	}
+	return h, nil
+}
+
+// startupHandle opens the store, tokens and prox, assembles the handle and
+// starts its upkeep: everything before the HTTP bind.
+func startupHandle(cfg *config.Config, o *runOpts, clk func() time.Time) (*handle, error) {
 	st, err := openStore(cfg.Store.Path, o)
 	if err != nil {
 		return nil, err
@@ -206,6 +231,11 @@ func run(cfg *config.Config, opts ...runOption) (*handle, error) {
 		m, _, _ := h.fwd.Get()
 		return m
 	}, h.maintEmit)
+	// Identity hint (design D): local sessions with no upstream leg to
+	// mirror present the captured cloud leaf identity (tls.identity_hint).
+	if cfg.TLS.IdentityHint {
+		installIdentityHint(p, h)
+	}
 	h.startStoreUpkeep()
 	if err := h.buildService(p); err != nil {
 		return nil, err
@@ -222,12 +252,7 @@ func run(cfg *config.Config, opts ...runOption) (*handle, error) {
 		_ = st.Close()
 		return nil, err
 	}
-
 	h.tok = tok
-	if err := h.buildHTTP(cfg, tok); err != nil {
-		_ = st.Close()
-		return nil, err
-	}
 	return h, nil
 }
 

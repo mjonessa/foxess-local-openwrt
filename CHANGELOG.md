@@ -20,6 +20,17 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+### Added
+
+- `tls.identity_hint` (default off): local sessions with no upstream leg
+  to mirror (forward mode off, no maintenance window) present the
+  captured cloud leaf identity — subject DN, SAN set unioned with the
+  dialed destination IP, validity window — through prox's CA-chained
+  mirror (`internal/leafhint`); every fallback (live mirroring, mint
+  failure) is logged and audited with its decision trail.
+- The client-leg TLS audit row carries the negotiated version, and
+  non-success outcomes log at warn level.
+
 ### Changed
 
 - Adopted prox v0.1.0, the first tagged release: upstream-mirroring

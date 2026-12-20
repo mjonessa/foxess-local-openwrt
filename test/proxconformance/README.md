@@ -37,15 +37,15 @@ evidence, not an assumption — a later upgrade re-runs this same gate.
 | R5 per-direction ordering, bounded no-silent-loss | PASS | `TestR5_OrderPreservedPerDirection`, `TestR5_CaptureBoundedNoSilentLoss` |
 | R6 capture post-decision view | PASS (findings below) | `TestR6_CapturePostDecisionView` |
 | R7a IP-SNI minting | PASS | `TestR7a_IPSNIMinting` |
-| R7b cert-selection callback | **SKIP-tracked** (check body pending; Phase 2 in pin) | `TestR7b_CertSelectionCallback` |
+| R7b cert-selection callback | PASS (ServeLocal shape: per-SNI CA choice observable; a silent selector falls through to the minter) | `TestR7b_CertSelectionCallback` |
 | R8 embedded mode, clean drain, no leak | PASS | `TestR8_EmbeddedModeNoFiles`, `TestR8_DrainNoGoroutineLeak` |
 | R9 in-memory transport, synctest-safe | PASS | `TestR9_InMemoryTransportSynctest` |
 | R13 consumer-owned capture rules | PASS (facade level: consumer mode makes zero runner calls; managed mode routes install+removal through the injected runner) | `TestR13_ConsumerOwnedCaptureRules` |
 
-Zero failures; the only skips are R3/R7b (check bodies pending — their
-Phase-2 features are in the pin, so the documented bodies must land on
-the next gate pass), each with a `tracked: …` skip reason naming the
-pinned short SHA.
+Zero failures; the only skip is R3 (check body pending — its Phase-2
+feature is in the pin, so the documented body must land on the next
+gate pass), with a `tracked: …` skip reason naming the pinned short
+SHA.
 
 ## Drive level and harness notes
 
@@ -127,4 +127,4 @@ When the pin moves past the Phase-2 merge, replace the skip with:
    a Phase-2 behavior change (e.g. `Held` records appearing) updates the
    check; a regression files a prox issue and holds the pin.
 5. When a tracked skip's feature lands in the pin, replace the skip with
-   the documented body (R3 above; R7b's body is in its test comment).
+   the documented body (R3 above).

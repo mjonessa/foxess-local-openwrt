@@ -542,8 +542,30 @@ func (s *Service) flow(connID string) *flow {
 // OnTLSResult implements hooks.TLSObserver: the client-leg TLS outcome is
 // audited.
 func (s *Service) OnTLSResult(c *hooks.Conn, r hooks.TLSResult) {
-	s.st.RecordAudit(s.clock(), "tls", fmt.Sprintf("%s %s %s", c.ID, r.Host, r.Result))
+	ver := tlsVersionLabel(r.Version)
+	s.st.RecordAudit(s.clock(), "tls", fmt.Sprintf("%s %s %s version=%s", c.ID, r.Host, r.Result, ver))
+	if r.Result != "success" {
+		// A non-success outcome is a failure mode to understand, not just
+		// a row: say it where the log shows it, with the offer and version.
+		slog.Warn("client-leg TLS outcome", "conn", c.ID, "host", r.Host,
+			"result", r.Result, "version", ver)
+	}
 	s.observe(Event{Kind: EventTLS, ConnID: c.ID, Host: r.Host, Result: r.Result})
+}
+
+// tlsVersionLabel names the negotiated client-leg TLS version for logs and
+// audits; 0 means no handshake completed.
+func tlsVersionLabel(v uint16) string {
+	switch v {
+	case 0:
+		return "none"
+	case 0x0303:
+		return "tls1.2"
+	case 0x0304:
+		return "tls1.3"
+	default:
+		return fmt.Sprintf("0x%04x", v)
+	}
 }
 
 // ---------- c2s: telemetry up, acks down ----------

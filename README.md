@@ -145,6 +145,7 @@ All optional. Paths derive from `state_dir` unless set explicitly.
 | `state_dir` | `/var/lib/foxess-local` | root of the store, tokens and certs (absolute) |
 | `forward.mode` | `off` | `off` \| `telemetry_only` \| `full` — what the vendor cloud may receive (C-001/C-002); also settable in the web UI, which wins over the file |
 | `forward.upstream_cas` | embedded vendor cloud root | PEM files trusted on the upstream (real cloud) leg |
+| `tls.identity_hint` | `false` | present the captured cloud leaf identity on local sessions with no upstream leg (off mode, no maintenance window); the dialed IP is unioned into the SANs |
 | `server.inverter_listen` | `0.0.0.0:14431` | TPROXY listener; port must equal the gate's tproxy target |
 | `server.http_listen` | `0.0.0.0:18080` | REST/UI listener |
 | `access.public_read_only` | `true` | unauthenticated GET floor (the dashboard) |

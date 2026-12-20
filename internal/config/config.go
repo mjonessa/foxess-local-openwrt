@@ -70,6 +70,7 @@ type Config struct {
 	Net       Net       `toml:"net"`
 	Store     Store     `toml:"store"`
 	Forward   Forward   `toml:"forward"`
+	TLS       TLS       `toml:"tls"`
 	Sim       Sim       `toml:"sim"`
 	Tokens    Tokens    `toml:"tokens"`
 	Scheduler Scheduler `toml:"scheduler"`
@@ -86,6 +87,16 @@ type Config struct {
 	Warnings []string `toml:"-"`
 	// inFile: the UISettable keys the file sets.
 	inFile map[string]bool
+}
+
+// TLS holds TLS presentation options for the client leg.
+type TLS struct {
+	// IdentityHint presents the captured cloud leaf identity (subject DN,
+	// SAN union, validity window) on local sessions that have no live
+	// upstream leg to mirror: forward mode off and no maintenance
+	// window. The dialed destination IP is unioned into the SANs. See
+	// internal/leafhint.
+	IdentityHint bool `toml:"identity_hint"`
 }
 
 // Debug holds diagnostics, all off by default.
