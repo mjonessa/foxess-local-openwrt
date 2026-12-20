@@ -149,27 +149,25 @@ type Provider interface {
 	LeavesMirror(observed *x509.Certificate, now time.Time) ([]tls.Certificate, error)
 }
 
-// Selector builds the proxy.Ladder.LeafSelector callback. gate reports
-// whether live mirroring serves this flow (forward mode not off, or an
-// active maintenance window): then the selector stays silent — audited,
-// with the reason, so dormancy is evidence rather than absence — and
-// prox's live observation, fresher than any baked-in copy, decides the
-// leaf.
+// Selector builds the proxy.Ladder.LeafSelector callback. It always
+// speaks: prox's live mirror overrides the selector's leaf whenever an
+// upstream observation exists (prox v0.1.0 replaces serveCerts with the
+// mirrored chain), so the baked identity only fills the flows
+// mirroring cannot serve — forward mode off, or a dial without a cloud
+// hello by the handshake deadline.
 type Selector struct {
 	prov  Provider
-	gate  func() (silent bool, reason string)
 	audit func(kind, detail string)
 	log   *slog.Logger
 	now   func() time.Time
 }
 
-// New wires a selector; gate reports silence and its reason, audit may
-// be nil (log still fires).
-func New(prov Provider, gate func() (bool, string), audit func(kind, detail string), log *slog.Logger) *Selector {
+// New wires a selector; audit may be nil (log still fires).
+func New(prov Provider, audit func(kind, detail string), log *slog.Logger) *Selector {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Selector{prov: prov, gate: gate, audit: audit, log: log, now: time.Now}
+	return &Selector{prov: prov, audit: audit, log: log, now: time.Now}
 }
 
 // Fn returns the LeafSelector callback. Every non-speaking path logs and
@@ -177,12 +175,6 @@ func New(prov Provider, gate func() (bool, string), audit func(kind, detail stri
 // without needing a pcap.
 func (s *Selector) Fn() func(host, dst string) (*tls.Certificate, error) {
 	return func(host, dst string) (*tls.Certificate, error) {
-		if s.gate != nil {
-			if silent, reason := s.gate(); silent {
-				s.auditf(fmt.Sprintf("silent host=%s dst=%s %s", host, dst, reason))
-				return nil, nil
-			}
-		}
 		certs, err := s.prov.LeavesMirror(Template(dst), s.now())
 		if err != nil {
 			s.note(host, dst, fmt.Sprintf("mirror failed err=%s; built-in minter", err))

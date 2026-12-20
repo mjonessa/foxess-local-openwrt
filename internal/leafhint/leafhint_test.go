@@ -95,22 +95,6 @@ func fakeLeaf(t *testing.T, pub crypto.PublicKey, signer crypto.Signer) *x509.Ce
 	return leaf
 }
 
-func TestSelectorStaysSilentWhenMirroringIsLive(t *testing.T) {
-	called := false
-	var audit []string
-	s := New(errProvider{&called}, func() (bool, string) { return true, "forward=telemetry_only" },
-		func(kind, detail string) { audit = append(audit, kind+": "+detail) },
-		slog.New(slog.DiscardHandler))
-	cert, err := s.Fn()("host", "198.51.100.1")
-	require.NoError(t, err)
-	require.Nil(t, cert, "(nil, nil) falls through to the built-in minter")
-	require.False(t, called, "the live-mirror posture must short-circuit before minting")
-	// Silence is a decision, not an absence: a report must be able to tell
-	// "dormant by design" from "broken".
-	require.Len(t, audit, 1)
-	require.Equal(t, "hint: silent host=host dst=198.51.100.1 forward=telemetry_only", audit[0])
-}
-
 type errProvider struct{ called *bool }
 
 func (e errProvider) LeavesMirror(*x509.Certificate, time.Time) ([]tls.Certificate, error) {
@@ -122,7 +106,7 @@ func (e errProvider) LeavesMirror(*x509.Certificate, time.Time) ([]tls.Certifica
 func TestSelectorFallsBackAndAuditsOnMirrorError(t *testing.T) {
 	var audit []string
 	called := false
-	s := New(errProvider{&called}, func() (bool, string) { return false, "" },
+	s := New(errProvider{&called},
 		func(kind, detail string) { audit = append(audit, kind+": "+detail) },
 		slog.New(slog.DiscardHandler))
 	cert, err := s.Fn()("host", "198.51.100.1")
@@ -141,7 +125,7 @@ func TestSelectorMintsWithRealProvider(t *testing.T) {
 	ca := newCA(t)
 	prov := newProvider(t, ca)
 	var audit []string
-	s := New(prov, func() (bool, string) { return false, "" },
+	s := New(prov,
 		func(_, detail string) { audit = append(audit, detail) },
 		slog.New(slog.DiscardHandler))
 

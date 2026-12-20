@@ -171,19 +171,11 @@ func attachCapture(p *prox.Prox, st *store.Store, chunkBytesHours int) {
 }
 
 // installIdentityHint wires the captured cloud leaf identity onto local
-// sessions (tls.identity_hint); the posture gate keeps live mirroring in
-// charge whenever an upstream leg exists.
+// sessions (tls.identity_hint). The selector always speaks; prox's live
+// mirror overrides it whenever an upstream observation exists.
 func installIdentityHint(p *prox.Prox, h *handle) {
-	p.SetLeafSelector(leafhint.New(p.Leaves, func() (bool, string) {
-		pol := h.posture()
-		switch {
-		case pol.Window:
-			return true, "maintenance window"
-		case pol.Mode != policy.ModeOff:
-			return true, "forward=" + string(pol.Mode)
-		}
-		return false, ""
-	}, func(kind, detail string) { h.st.RecordAudit(h.clk(), kind, detail) }, nil).Fn())
+	p.SetLeafSelector(leafhint.New(p.Leaves,
+		func(kind, detail string) { h.st.RecordAudit(h.clk(), kind, detail) }, nil).Fn())
 }
 
 func run(cfg *config.Config, opts ...runOption) (*handle, error) {

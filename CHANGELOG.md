@@ -22,20 +22,23 @@ version; anything else bumps the patch version.
 
 ### Added
 
-- `tls.identity_hint` (default on): local sessions with no upstream leg
-  to mirror (forward mode off, no maintenance window) present the
-  captured cloud leaf identity — subject DN, SAN set unioned with the
-  dialed destination IP, validity window — through prox's CA-chained
-  mirror (`internal/leafhint`); every fallback (live mirroring, mint
-  failure) is logged and audited with its decision trail.
+- `tls.identity_hint` (default on): local sessions present the captured
+  cloud leaf identity — subject DN, SAN set unioned with the dialed
+  destination IP, validity window — through prox's CA-chained mirror
+  (`internal/leafhint`). The selector always speaks; prox's live mirror
+  overrides it whenever an upstream observation exists, so the baked
+  identity only fills the flows mirroring cannot serve (forward mode
+  off, or a dial without a cloud hello). Every fallback (mirror
+  failure, mint failure) is logged and audited with its decision
+  trail.
 - The client-leg TLS audit row carries the negotiated version, and
   non-success outcomes log at warn level.
 - Problem reports carry the decision trail of a connection failure:
-  identity-hint posture (`hint`, including why the selector stayed
-  silent), inverter-bind retries (`bind`), upstream dial failures
-  (`upstream-fail`) and client TLS alerts (`tls-alert`); the bundle
-  manifest states the effective forward mode and whether
-  `tls.identity_hint` is on.
+  identity-hint decisions (`hint`: spoke/fallback rows, plus a startup
+  row when `tls.identity_hint` is off), inverter-bind retries (`bind`),
+  upstream dial failures (`upstream-fail`) and client TLS alerts
+  (`tls-alert`); the bundle manifest states the effective forward mode
+  and whether `tls.identity_hint` is on.
 
 ### Changed
 
