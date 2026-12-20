@@ -49,6 +49,10 @@ version; anything else bumps the patch version.
 - the previous pseudo-version pin (`359e3da`) is no longer reachable
   from any ref in the rewritten public history; moving to the `v0.1.0`
   tag retires that resolution risk for clean clones.
+- The Energy section's four tiles stay on one row in windows down to
+  about 660 px wide: the grid's minimum track is 140 px instead of
+  150 px, so the fourth tile no longer orphans onto a second row;
+  phone widths still stack them 2×2.
 
 ## [v0.9.0] - 2026-12-20
 
