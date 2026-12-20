@@ -139,13 +139,16 @@ type Server struct {
 	gw    *gateway.Gateway
 	maint MaintenanceState
 	// syn is the synthetic-ACK window seam (WithSynAck; nil: not offered)
-	syn   SynAckWindow
-	tok   *TokenStore
-	fwd   ForwardModeState
-	bus   *Bus
-	clock func() time.Time
-	info  ServerInfo
-	upd   UpdateService // nil: no self-upgrade in this host
+	syn SynAckWindow
+	tok *TokenStore
+	fwd ForwardModeState
+	// identityHint records [tls] identity_hint: the bundle manifest
+	// states it, so hint dormancy is visible in a reporter's artifact.
+	identityHint bool
+	bus          *Bus
+	clock        func() time.Time
+	info         ServerInfo
+	upd          UpdateService // nil: no self-upgrade in this host
 	// scanner runs read-only device scans (F8); nil: not offered
 	scanner *scan.Scanner
 	// captures records maintenance windows opened with capture (nil: not

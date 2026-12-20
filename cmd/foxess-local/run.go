@@ -174,9 +174,15 @@ func attachCapture(p *prox.Prox, st *store.Store, chunkBytesHours int) {
 // sessions (tls.identity_hint); the posture gate keeps live mirroring in
 // charge whenever an upstream leg exists.
 func installIdentityHint(p *prox.Prox, h *handle) {
-	p.SetLeafSelector(leafhint.New(p.Leaves, func() bool {
+	p.SetLeafSelector(leafhint.New(p.Leaves, func() (bool, string) {
 		pol := h.posture()
-		return pol.Mode != policy.ModeOff || pol.Window
+		switch {
+		case pol.Window:
+			return true, "maintenance window"
+		case pol.Mode != policy.ModeOff:
+			return true, "forward=" + string(pol.Mode)
+		}
+		return false, ""
 	}, func(kind, detail string) { h.st.RecordAudit(h.clk(), kind, detail) }, nil).Fn())
 }
 
@@ -235,7 +241,13 @@ func startupHandle(cfg *config.Config, o *runOpts, clk func() time.Time) (*handl
 	// mirror present the captured cloud leaf identity (tls.identity_hint).
 	if cfg.TLS.IdentityHint {
 		installIdentityHint(p, h)
+	} else {
+		h.st.RecordAudit(h.clk(), "hint", "identity_hint=false: selector not installed")
 	}
+	// prox's typed lifecycle events become audit rows: the upstream dial
+	// failure and the client's TLS alert are what a residual connection
+	// failure report needs, and the journal is not a shareable artifact.
+	p.Register(framesvc.NewRelayObserver(func(kind, detail string) { h.st.RecordAudit(h.clk(), kind, detail) }))
 	h.startStoreUpkeep()
 	if err := h.buildService(p); err != nil {
 		return nil, err
@@ -527,7 +539,8 @@ func (h *handle) buildMux(cfg *config.Config, tok *api.TokenStore) http.Handler 
 	h.notifier = notify.New(h.notifyTargets, h.clk, notify.WithOutbox(storeOutbox{h.st}), notify.WithJournal(api.NoticeJournal(h.st, h.bus)))
 	apiH := api.New(h.st, h.gw, h.maint, tok, h.fwd, h.bus, h.clk, api.WithInfo(info), api.WithUpdate(h.upd), api.WithScanner(h.scanner), api.WithCaptures(h.capt), api.WithFirmware(h.fw),
 		api.WithReadyChecks(h.readyChecks), api.WithNoInverter(func() bool { return noInverter(gateEnvPath) }), api.WithNotifier(h.notifier), api.WithSocEstimate(&h.soc.est), api.WithSynAck(h.svc),
-		api.WithClockEstimate(h.clockTrack), api.WithClockKeeping(h.clockSync.Status))
+		api.WithClockEstimate(h.clockTrack), api.WithClockKeeping(h.clockSync.Status),
+		api.WithIdentityHint(cfg.TLS.IdentityHint))
 	h.apiSrv = apiH
 	// the battery forecast follows a force discharge until its expected end
 	fd := apiH.ForceDischargeNow
@@ -743,7 +756,9 @@ func (h *handle) Start(ctx context.Context) {
 	if h.proxOwned {
 		run := runListener(h) // resolved now, not in the goroutine (the race detector: tests swap it)
 		go func() {
-			if err := superviseListener(ctx, run); err != nil {
+			if err := superviseListener(ctx, run, func(detail string) {
+				h.st.RecordAudit(h.clk(), "bind", detail)
+			}); err != nil {
 				select {
 				case h.fatal <- err:
 				default:

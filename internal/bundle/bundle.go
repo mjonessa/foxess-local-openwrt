@@ -45,6 +45,10 @@ type Input struct {
 	Registers map[int]uint16
 	Version   string
 	Now       time.Time
+	// ForwardMode and IdentityHint state the effective posture in the
+	// manifest: whether the identity hint could speak at all.
+	ForwardMode  string
+	IdentityHint bool
 	// Report, when set, makes the bundle a problem report (F8):
 	// report.json carries it with Events (recent problem events).
 	Report *Report
@@ -143,6 +147,7 @@ var (
 var networkKinds = map[string]bool{
 	"flow-open": true, "flow-close": true, "serve": true, "tls": true, "reconnect": true,
 	"ack-error": true, "inject-error": true, "cloud-drop": true,
+	"upstream-fail": true, "tls-alert": true,
 }
 
 // lanNames replaces LAN addresses (private, loopback, link-local IPv4)
@@ -206,6 +211,9 @@ type Manifest struct {
 	AppVersion string    `json:"app_version"`
 	Created    time.Time `json:"created"` // shifted like every timestamp
 	Frames     int       `json:"frames"`
+	// ForwardMode/IdentityHint: the posture the bundle was taken under.
+	ForwardMode  string `json:"forward_mode,omitempty"`
+	IdentityHint bool   `json:"identity_hint"`
 	// FramesKeptHours is the frame retention: no frame of a connection
 	// that closed longer ago than this is in the bundle.
 	FramesKeptHours int            `json:"frames_kept_hours,omitempty"`
@@ -260,6 +268,7 @@ func Build(w io.Writer, in Input) (Manifest, error) {
 	shift := dayShift(in)
 	m := Manifest{
 		Format: 1, AppVersion: in.Version, Created: in.Now.Add(-shift), Frames: len(in.Frames),
+		ForwardMode: in.ForwardMode, IdentityHint: in.IdentityHint,
 		Identity: manifestDevice{
 			Model: in.Snapshot.Model, Firmware: in.Snapshot.Firmware,
 			Layout: in.Snapshot.Report.Layout, Family: in.Snapshot.Report.Family,

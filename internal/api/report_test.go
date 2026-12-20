@@ -53,6 +53,7 @@ func TestProblemReport(t *testing.T) {
 	h.seedFrame(testBase, dirC2S, "snap01", decisionForwarded, snap01Fixture("1.73", "1.03", "1.71", "0.00"), nil)
 	// a cloud frame full held: the event that outlives its frame row
 	h.st.RecordAudit(testBase, "cloud-drop", "1794820938317-1: mode:full hold:kind=other")
+	h.st.RecordAudit(testBase, "hint", "silent host=monitor.foxess.com dst=8.209.116.72 forward=telemetry_only")
 	h.st.Flush() // RecordAudit enqueues: the report reads the database
 
 	if rr := h.do(t, httpPost, pathReport, RoleExpert, map[string]any{fieldDescr: "x"}); rr.Code != http.StatusForbidden {
@@ -76,6 +77,9 @@ func TestProblemReport(t *testing.T) {
 	}
 	if !strings.Contains(string(files["report.json"]), "mode:full hold:kind=other") {
 		t.Error("the cloud-drop event is not in the report")
+	}
+	if !strings.Contains(string(files["report.json"]), "silent host=monitor.foxess.com") {
+		t.Error("the hint posture row is not in the report")
 	}
 	if rep.Description != "The dashboard freezes at night." {
 		t.Errorf("description %q", rep.Description)

@@ -24,6 +24,9 @@ const (
 var reportEventKinds = []string{
 	"ack-error", "inject-error", "serve", "reconnect", "flow-open", "flow-close", "tls", "cloud-drop",
 	auditKindCommand, auditKindMaintenance, auditKindUpdate, "setting", auditKindWriteOverride,
+	// the decision trail of a connection failure: hint posture, bind
+	// retries, upstream dial failures, client TLS alerts.
+	"hint", "bind", "upstream-fail", "tls-alert",
 }
 
 // handleReport is POST /report (installer, F8): a problem report — the

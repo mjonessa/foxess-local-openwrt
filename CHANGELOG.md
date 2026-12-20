@@ -30,6 +30,12 @@ version; anything else bumps the patch version.
   failure) is logged and audited with its decision trail.
 - The client-leg TLS audit row carries the negotiated version, and
   non-success outcomes log at warn level.
+- Problem reports carry the decision trail of a connection failure:
+  identity-hint posture (`hint`, including why the selector stayed
+  silent), inverter-bind retries (`bind`), upstream dial failures
+  (`upstream-fail`) and client TLS alerts (`tls-alert`); the bundle
+  manifest states the effective forward mode and whether
+  `tls.identity_hint` is on.
 
 ### Changed
 
