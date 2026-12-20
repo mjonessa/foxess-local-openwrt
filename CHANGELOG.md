@@ -20,6 +20,8 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+## [v0.9.0] - 2026-12-20
+
 ### Added
 
 - `PUT /schedule` accepts per-window `import_limit_w` (0..100000): the
