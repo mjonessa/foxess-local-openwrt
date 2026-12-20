@@ -22,7 +22,7 @@ version; anything else bumps the patch version.
 
 ### Added
 
-- `tls.identity_hint` (default off): local sessions with no upstream leg
+- `tls.identity_hint` (default on): local sessions with no upstream leg
   to mirror (forward mode off, no maintenance window) present the
   captured cloud leaf identity — subject DN, SAN set unioned with the
   dialed destination IP, validity window — through prox's CA-chained

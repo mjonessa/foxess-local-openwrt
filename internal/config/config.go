@@ -471,6 +471,7 @@ func (s Scheduler) ForwardWindows() []forward.Window {
 func Load(path string) (*Config, error) {
 	var c Config
 	c.Access.PublicReadOnly = true // default on; an absent key keeps it (spec §5.5)
+	c.TLS.IdentityHint = true      // default on; an absent key keeps it (internal/leafhint)
 	md, err := toml.DecodeFile(path, &c)
 	if err != nil {
 		return nil, fmt.Errorf("load config %s: %w", path, err)
