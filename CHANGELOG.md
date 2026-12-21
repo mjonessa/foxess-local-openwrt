@@ -20,6 +20,8 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+## [v0.10.0] - 2026-12-21
+
 ### Added
 
 - `tls.identity_hint` (default on): local sessions present the captured
