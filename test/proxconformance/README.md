@@ -8,18 +8,19 @@ evidence, not an assumption — a later upgrade re-runs this same gate.
 ## Pinned prox
 
 - module: the published `github.com/nicois/prox`, required in `go.mod` as
-  `v0.0.0-20261113075658-359e3da207e2` (commit `359e3da`, the public
-  repository's "initial commit"; no release tag yet). Its tree is
-  identical to the local v0.1.0 publish commit `a93e083` the suite was
-  run against before (tree `d3b90d1`, compared 2026-11-17), the squashed
-  publish of `8d68f0e`, whose range since the previous pin implements
+  `v0.1.0` (tag on `fb7e899`; tree `817d13c`, identical to the local
+  private HEAD). Re-run green 2026-12-21 against this pin: the same
+  PASS/SKIP set as below. The previous pin,
+  `v0.0.0-20261113075658-359e3da207e2` (`359e3da`, the pre-tag public
+  initial commit), was the squashed publish of `8d68f0e`, whose range
+  since the pin before it implements
   the [gap
   clarification](../../docs/positions/2026-11-10-prox-v0.1.0-gap-clarification.md)
   items: consumer-owned rules mode (R13), opt-in capture payload (R6a),
   hook-drop chunk length, s2c cap losses on the capture stream. Phase 1
   + Phase 2 (serve mode, hold, leaf selector, typed events).
 - `internal/proxpin` reads the version from the build info, so the app's
-  version stamp (`…-prox-359e3da`), this suite's skip reasons and
+  version stamp (`…-prox-v0.1.0`), this suite's skip reasons and
   `go.mod` cannot disagree.
 
 ## Results (against the pinned commit)
@@ -36,15 +37,15 @@ evidence, not an assumption — a later upgrade re-runs this same gate.
 | R5 per-direction ordering, bounded no-silent-loss | PASS | `TestR5_OrderPreservedPerDirection`, `TestR5_CaptureBoundedNoSilentLoss` |
 | R6 capture post-decision view | PASS (findings below) | `TestR6_CapturePostDecisionView` |
 | R7a IP-SNI minting | PASS | `TestR7a_IPSNIMinting` |
-| R7b cert-selection callback | **SKIP-tracked** (check body pending; Phase 2 in pin) | `TestR7b_CertSelectionCallback` |
+| R7b cert-selection callback | PASS (ServeLocal shape: per-SNI CA choice observable; a silent selector falls through to the minter) | `TestR7b_CertSelectionCallback` |
 | R8 embedded mode, clean drain, no leak | PASS | `TestR8_EmbeddedModeNoFiles`, `TestR8_DrainNoGoroutineLeak` |
 | R9 in-memory transport, synctest-safe | PASS | `TestR9_InMemoryTransportSynctest` |
 | R13 consumer-owned capture rules | PASS (facade level: consumer mode makes zero runner calls; managed mode routes install+removal through the injected runner) | `TestR13_ConsumerOwnedCaptureRules` |
 
-Zero failures; the only skips are R3/R7b (check bodies pending — their
-Phase-2 features are in the pin, so the documented bodies must land on
-the next gate pass), each with a `tracked: …` skip reason naming the
-pinned short SHA.
+Zero failures; the only skip is R3 (check body pending — its Phase-2
+feature is in the pin, so the documented body must land on the next
+gate pass), with a `tracked: …` skip reason naming the pinned short
+SHA.
 
 ## Drive level and harness notes
 
@@ -126,4 +127,4 @@ When the pin moves past the Phase-2 merge, replace the skip with:
    a Phase-2 behavior change (e.g. `Held` records appearing) updates the
    check; a regression files a prox issue and holds the pin.
 5. When a tracked skip's feature lands in the pin, replace the skip with
-   the documented body (R3 above; R7b's body is in its test comment).
+   the documented body (R3 above).

@@ -26,6 +26,13 @@ func WithNoInverter(f func() bool) ServerOption {
 	return func(s *Server) { s.noInverter = f }
 }
 
+// WithIdentityHint records whether tls.identity_hint is on: the bundle
+// manifest states it, so hint dormancy is visible in what a reporter
+// can send.
+func WithIdentityHint(on bool) ServerOption {
+	return func(s *Server) { s.identityHint = on }
+}
+
 type readyView struct {
 	Status string  `json:"status"`
 	Checks []Check `json:"checks"`

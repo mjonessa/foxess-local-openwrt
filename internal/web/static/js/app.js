@@ -76,7 +76,7 @@ const S = {
   cmdBusy: 0,            // in-flight command count (PUT/POST/DELETE only)
   busyWatchdog: null,    // timer that force-clears a stuck busy state
   roleLocked: new Map(), // cmd -> required role (sticky until sign-out)
-  audit: { items: [], before: null, exhausted: false },
+  audit: { items: [], before: null, exhausted: false, stale: false },
   auditFilters: { source: "", action: "" },
   messages: { items: [], before: null, exhausted: false },
   msgFilters: { dir: "", frame: "" },
@@ -336,6 +336,7 @@ const BODY_SPECS = {
   "meter-comp": { w: "int" },
   forward: { mode: "string" },
   "maint-open": { duration: "string", capture: "bool" },
+  "syn-open": { duration: "string", capture: "bool" },
   tokens: { name: "string", role: "string" },
 };
 
@@ -346,13 +347,18 @@ function cmdOf(elt) {
 // jsonBody builds the typed command body for a json-marked request
 // (no eval — static hx-vals JSON is parsed by htmx itself; form
 // fields arrive as strings and are coerced per the body spec).
+// the schedule body most recently sent: the PUT read-back omits the
+// writable-but-unechoed export/import limits, so the success handler takes them
+// from here (see the /schedule branch of the response listener).
+let lastSchedReq = null;
+
 function jsonBody(ctx) {
   const el = ctx.sourceElement;
   if (el?.hasAttribute("hx-vals")) return ctx.vals ?? null; // static JSON
   const f = el?.matches("form") ? el : el?.closest("form");
   if (!f) return null;
   const cmd = cmdOf(el);
-  if (cmd === "schedule") return scheduleBody(f);
+  if (cmd === "schedule") return (lastSchedReq = scheduleBody(f));
   const spec = BODY_SPECS[cmd];
   if (!spec) return null;
   const vals = ctx.request.body;
@@ -460,7 +466,9 @@ const CODE_TEXT = {
   command_in_flight: () => tr("a command is already in flight — wait for it to complete"),
   conflict: () => tr("conflict — the state no longer matches; the list was refreshed"),
   inverter_offline: () => tr("the inverter is offline — the command was not sent"),
-  command_failed: (p) => tr("no read-back from the inverter (applied: {applied})", { applied: p.applied == null ? tr("unknown") : p.applied }),
+  command_failed: (p) => p.inverter_exception != null
+    ? refusedText(p)
+    : tr("no read-back from the inverter (applied: {applied})", { applied: p.applied == null ? tr("unknown") : p.applied }),
   internal: () => tr("internal server error"),
   update_not_possible: (p) => tr("this installation cannot update itself:") + " " + (p.detail ?? ""),
   update_not_available: () => tr("already on the latest release"),
@@ -475,8 +483,32 @@ const CODE_TEXT = {
   checks_failing: () => tr("a plausibility check is failing for this setting — the register map looks wrong, so writes are blocked"),
 };
 
+// Modbus exception names (the codes an inverter answers a write with).
+const MODBUS_EXCEPTION = {
+  1: tr("illegal function"),
+  2: tr("illegal data address"),
+  3: tr("illegal data value"),
+  4: tr("device failure"),
+  6: tr("device busy"),
+};
+
+// refusedText: the inverter answered a write with a Modbus exception —
+// say so, which one, and whether earlier writes of the command (a
+// schedule save is several) had already landed.
+function refusedText(p) {
+  const code = p.inverter_exception;
+  const name = MODBUS_EXCEPTION[code];
+  let s = name
+    ? tr("the inverter refused the change (Modbus exception {code}: {name})", { code, name })
+    : tr("the inverter refused the change (Modbus exception {code})", { code });
+  if (p.applied === "partial") s += " — " + tr("part of it was already written; reload to see what the inverter holds");
+  else s += " — " + tr("nothing was changed");
+  return s;
+}
+
 document.body.addEventListener("htmx:response:error", (e) => {
   const ctx = e.detail.ctx;
+  if (isCmd(ctx)) S.audit.stale = true; // the failure audited a row too
   let p = { code: "unknown", title: tr("request failed"), status: ctx.response.status };
   try { p = JSON.parse(ctx.text); }
   catch { /* non-JSON error body */ }
@@ -498,6 +530,9 @@ document.body.addEventListener("htmx:response:error", (e) => {
 document.body.addEventListener("htmx:after:request", (e) => {
   const ctx = e.detail.ctx;
   if (ctx.response.status >= 400) return;
+  // a command wrote an audit row: the Activity page must not keep
+  // showing the list it fetched before the command ran
+  if (isCmd(ctx)) S.audit.stale = true;
   const path = ctx.request.action.replace(location.origin, "");
   let body = null;
   try { body = ctx.text ? JSON.parse(ctx.text) : null; }
@@ -517,7 +552,23 @@ document.body.addEventListener("htmx:after:request", (e) => {
     S.state.meter_compensation_w = body.w;
     toast(tr("meter compensation confirmed: {w} W", { w: body.w }));
   } else if (path === API + "/schedule" && body) {
-    S.state.schedule = body;
+    // The read-back omits the GET-only group fields (default, import/export
+    // limits, pv): replacing state with it degrades the re-render — a lost
+    // default flag demotes the all-day group to a window card and drops the
+    // "otherwise" legend. Merge per group instead; export_limit_w and
+    // import_limit_w are writable but unechoed, so take them from what
+    // the request carried.
+    const prev = new Map((S.state.schedule?.groups ?? []).map((g) => [g.index, g]));
+    S.state.schedule = {
+      ...body,
+      groups: body.groups.map((g) => {
+        const sent = lastSchedReq?.groups?.find((x) => x.index === g.index);
+        const merged = { ...prev.get(g.index), ...g };
+        if (sent && sent.export_limit_w != null) merged.export_limit_w = sent.export_limit_w;
+        if (sent && sent.import_limit_w != null) merged.import_limit_w = sent.import_limit_w;
+        return merged;
+      }),
+    };
     toast(tr("schedule confirmed (read-back)"));
   } else if (path === API + "/forward-mode" && body) {
     S.forwardMode = body;
@@ -528,6 +579,10 @@ document.body.addEventListener("htmx:after:request", (e) => {
     toast(body.active
       ? tr("maintenance window open (until {time})", { time: fmtTime(body.expires_at) })
       : tr("maintenance window closed"));
+  } else if (path === API + "/synthetic-ack" && body) {
+    toast(body.active
+      ? tr("synthetic-ack window open (until {time})", { time: fmtTime(body.expires_at) })
+      : tr("synthetic-ack window closed"));
   } else if (path === API + "/update/apply") {
     toast(tr("updating to {to} — the app restarts; this page reloads by itself when it is back", { to: body?.to ?? tr("the new release") }));
   } else if (path === API + "/update/check") {
@@ -583,6 +638,14 @@ const CONFIRMS = {
   maintClose: () => confirmDlg(
     tr("close the maintenance window?"),
     tr("The configured cloud-forwarding mode is restored immediately."),
+    tr("close")),
+  synOpen: () => confirmDlg(
+    tr("open the synthetic-ack window?"),
+    tr("The cloud is told its write applied although nothing changed on the inverter, so the requests that follow a real write are emitted and captured. Capped at 15 minutes; every open and close is audited."),
+    tr("open")),
+  synClose: () => confirmDlg(
+    tr("close the synthetic-ack window?"),
+    tr("Synthetic successes stop; the cloud's writes are dropped again."),
     tr("close")),
   writeOverride: () => confirmDlg(
     tr("enable UNTESTED writes on this inverter?"),
@@ -1085,6 +1148,7 @@ async function render() {
   }
   const seq = ++renderSeq;
   clearInterval(S.maintTimer);
+  clearInterval(S.synTimer);
   markTab();
   if (routeName() !== "dashboard") {
     stopHistTimer();
@@ -2402,20 +2466,21 @@ function fmtLimitW(w) {
   return (w / 1000).toLocaleString(locale(), { maximumFractionDigits: 1 }) + " kW";
 }
 
-// schedDetail: a force window's settings the FoxESS app owns (read-only
-// here; saving the schedule keeps them): what happens at the target,
-// grid charging (power 0 = off), PV, and the window's grid limits.
-function schedDetail(g) {
+// schedDetail: a force window's detail line: what happens at the
+// target, grid charging (power 0 = off), PV, and — for a charge
+// window — how the app's priority options read on the wire. The
+// window's own limits live in the summary and the editor, for every
+// mode.
+function schedDetail(g, chg) {
   if (!FORCE_MODES.includes(g.work_mode)) return "";
-  const chg = g.work_mode === "force-charge";
   const items = [];
   if (g.work_mode === "vpp-discharge") items.push(tr("set by a virtual power plant (work mode 9)"));
   if (g.after_cutoff) items.push(tr("after the target: {mode}", { mode: SCHED_TEXT[g.after_cutoff] ?? g.after_cutoff }));
   if (chg) items.push(g.fd_pwr_w > 0 ? tr("charges from the grid") : tr("no charging from the grid"));
   if (g.pv != null) items.push(chg ? (g.pv ? tr("charges from solar") : tr("no charging from solar")) : (g.pv ? tr("discharges with solar") : tr("solar not used")));
-  if (g.import_limit_w != null) items.push(tr("grid import {w}", { w: fmtLimitW(g.import_limit_w) }));
+  if (chg) items.push(tr("The FoxESS app's Back up and Feed in priority options collapse to Self-use on the wire; foxess-local does not replicate their follow-up request."));
   if (!items.length) return "";
-  return `<p class="muted small g-detail">${items.map(esc).join(" · ")}<br><span>${esc(tr("Set in the FoxESS app; saving here keeps them."))}</span></p>`;
+  return `<p class="muted small g-detail">${items.map(esc).join(" · ")}</p>`;
 }
 
 // schedDefault: the default group (the cloud's "remaining time" mode) —
@@ -2433,7 +2498,7 @@ function schedDefault(g) {
     <label>${esc(tr("Mode"))}<select name="g${i}-mode">${modes.map((m) => `<option value="${m}" ${m === g.work_mode ? "selected" : ""}>${esc(SCHED_TEXT[m])}</option>`).join("")}</select></label>
     <div class="fields two">
       <label>${esc(tr("Max SoC from grid"))}<span class="unit-in"><input type="number" inputmode="numeric" min="10" max="100" name="g${i}-maxsoc" value="${g.max_soc_pct}"><span>%</span></span></label>
-      <label>${esc(tr("Min SoC on grid"))}<span class="unit-in"><input type="number" inputmode="numeric" min="10" max="100" name="g${i}-minsoc" value="${g.min_soc_on_grid_pct}"><span>%</span></span></label>
+      <label>${esc(tr("Min SoC on grid"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100" name="g${i}-minsoc" value="${g.min_soc_on_grid_pct}"><span>%</span></span></label>
     </div>
   </article>`;
 }
@@ -2449,12 +2514,21 @@ function schedGroup(g, gap) {
   const on = g.enabled;
   const dis = on ? "" : " disabled";
   const force = FORCE_MODES.includes(g.work_mode);
+  const chg = g.work_mode === "force-charge";
+  // the after-cutoff action the inverter holds: the select needs a
+  // matching selected attribute, or the browser renders the first
+  // option ("standby") while data-init claims otherwise — an
+  // untouched save would then rewrite the held action (scheduleBody)
+  const afterInit = g.after_cutoff ?? "self-use";
   const modes = g.work_mode === "vpp-discharge" ? [...SCHED_MODES, "vpp-discharge"] : SCHED_MODES;
-  // the window's own export limit (its parameter block, not the
-  // inverter's): empty is none; sent only when it changes (scheduleBody)
+  // the window's own export/import limits (its parameter block, not the
+  // inverter's): the field shows the held value as read, the 100000
+  // sentinel included; an unread block is labelled "not read yet"; sent
+  // only when they change (scheduleBody)
   const limited = g.export_limit_w != null && g.export_limit_w < 99999;
+  const imited = g.import_limit_w != null && g.import_limit_w < 99999;
   const summary = on
-    ? `${esc(SCHED_TEXT[g.work_mode] ?? g.work_mode)} · <span class="num">${esc(g.start)}–${esc(g.end)}</span>${limited ? ` · ${esc(tr("export {w}", { w: fmtLimitW(g.export_limit_w) }))}` : ""}`
+    ? `${esc(SCHED_TEXT[g.work_mode] ?? g.work_mode)} · <span class="num">${esc(g.start)}–${esc(g.end)}</span>${imited ? ` · ${esc(tr("import {w}", { w: fmtLimitW(g.import_limit_w) }))}` : ""}${limited ? ` · ${esc(tr("export {w}", { w: fmtLimitW(g.export_limit_w) }))}` : ""}`
     : `<span class="muted">${esc(gap ? tr("off · free for an override") : tr("off"))}</span>`;
   return `<div class="group k-${schedKind(g.work_mode)}${on ? " on" : ""}" data-group="${i}"${on || gap ? "" : " data-unused hidden"}>
     <input type="checkbox" switch name="g${i}-enabled" ${on ? "checked" : ""} aria-label="${esc(tr("Group {n} enabled", { n: i }))}">
@@ -2467,16 +2541,24 @@ function schedGroup(g, gap) {
       <label>${esc(tr("Mode"))}<select name="g${i}-mode"${dis}>${modes.map((m) => `<option value="${m}" ${m === g.work_mode ? "selected" : ""}>${esc(SCHED_TEXT[m])}</option>`).join("")}</select></label>
       <div class="fields two">
         <label>${esc(tr("Max SoC from grid"))}<span class="unit-in"><input type="number" inputmode="numeric" min="10" max="100" name="g${i}-maxsoc" value="${g.max_soc_pct}"${dis}><span>%</span></span></label>
-        <label>${esc(tr("Min SoC on grid"))}<span class="unit-in"><input type="number" inputmode="numeric" min="10" max="100" name="g${i}-minsoc" value="${g.min_soc_on_grid_pct}"${dis}><span>%</span></span></label>
+        <label>${esc(tr("Min SoC on grid"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100" name="g${i}-minsoc" value="${g.min_soc_on_grid_pct}"${dis}><span>%</span></span></label>
       </div>
       <div class="fields two">
-        <label>${esc(tr("Export limit"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100000" step="1" name="g${i}-exp" value="${limited ? g.export_limit_w : ""}" placeholder="${esc(tr("no limit"))}" data-held="${g.export_limit_w ?? ""}"${dis}><span>W</span></span></label>
+        <label>${esc(tr("Export limit"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100000" step="1" name="g${i}-exp" value="${g.export_limit_w ?? ""}" placeholder="${esc(g.export_limit_w == null ? tr("not read yet") : tr("no limit"))}" data-held="${g.export_limit_w ?? ""}"${dis}><span>W</span></span></label>
+        <label>${esc(tr("Import limit"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="100000" step="1" name="g${i}-imp" value="${g.import_limit_w ?? ""}" placeholder="${esc(g.import_limit_w == null ? tr("not read yet") : "")}"${dis}><span>W</span></span></label>
       </div>
       <div class="fields two force"${force ? "" : " hidden"}>
         <label>${esc(tr("Target SoC"))}<span class="unit-in"><input type="number" inputmode="numeric" min="10" max="100" name="g${i}-fdsoc" value="${g.fd_soc_pct}"${dis}><span>%</span></span></label>
-        <label>${esc(tr("Power"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="10500" step="1" name="g${i}-fdpwr" value="${g.fd_pwr_w}"${dis}><span>W</span></span></label>
+        <label>${esc(chg ? tr("Charge from grid") : tr("Power"))}<span class="unit-in"><input type="number" inputmode="numeric" min="0" max="10500" step="1" name="g${i}-fdpwr" value="${g.fd_pwr_w}"${dis}><span>W</span></span></label>
       </div>
-      ${schedDetail(g)}
+      <div class="fields two force"${force ? "" : " hidden"}>
+        <label>${esc(tr("After cutoff"))}<select name="g${i}-after" data-held="${esc(g.after_cutoff ?? "")}" data-init="${esc(afterInit)}"${dis}>
+          <option value="standby"${afterInit === "standby" ? " selected" : ""}>${esc(tr("Standby"))}</option>
+          <option value="self-use"${afterInit === "self-use" ? " selected" : ""}>${esc(tr("Self-use"))}</option>
+        </select></label>
+        <label class="row"><input type="checkbox" name="g${i}-pv" data-held="${g.pv == null ? "" : (g.pv ? "1" : "0")}" data-init="${g.pv == null ? "0" : (g.pv ? "1" : "0")}"${dis}${g.pv ? " checked" : ""}> ${esc(chg ? tr("Charge from solar") : tr("Discharge with solar"))}</label>
+      </div>
+      ${schedDetail(g, chg)}
     </details>
   </div>`;
 }
@@ -2602,8 +2684,12 @@ function whyText(policy, action) {
 }
 
 async function renderAudit() {
-  const first = S.audit.items.length === 0;
+  // A command since the last visit wrote audit rows; the page has no
+  // other way to learn of them, so fetch instead of showing the stale
+  // list. A failed fetch keeps the flag: the next render tries again.
+  const first = S.audit.items.length === 0 || S.audit.stale;
   if (first && !(await fetchAuditPage(null, true))) return null;
+  S.audit.stale = false;
   const f = S.auditFilters;
   let lastDay = "";
   const items = S.audit.items.map((a) => {
@@ -2611,7 +2697,7 @@ async function renderAudit() {
     const head = day !== lastDay ? `<li class="day">${esc(day)}</li>` : "";
     lastDay = day;
     const conf = a.confirmed && a.confirmed !== "not-applicable"
-      ? `<span class="chip ${a.confirmed === "yes" ? "ok" : a.confirmed === "no" ? "err" : "warn"}">${esc(a.confirmed === "yes" ? tr("confirmed") : a.confirmed === "no" ? tr("not applied") : tr("unconfirmed"))}</span>` : "";
+      ? `<span class="chip ${a.confirmed === "yes" ? "ok" : a.confirmed === "no" ? "err" : "warn"}">${esc(a.confirmed === "yes" ? tr("confirmed") : a.confirmed === "no" ? tr("not applied") : a.confirmed === "partial" ? tr("partly applied") : tr("unconfirmed"))}</span>` : "";
     // a cloud entry reads as a sentence and the rule that decided it; the
     // technical summary stays below for whoever needs the registers
     const said = describeOp(a.operation);
@@ -3194,10 +3280,22 @@ async function fetchMaintenance() {
   return await resp.json();
 }
 
+async function fetchSynAck() {
+  const resp = await apiFetch("/synthetic-ack");
+  if (resp.status === 401) { gate(tr("the token was rejected — sign in again")); return null; }
+  if (!resp.ok) {
+    const p = await problemOf(resp);
+    return { error: p };
+  }
+  return await resp.json();
+}
+
 async function renderCloud() {
   if (!(await loadState())) return null;
   const m = await fetchMaintenance();
   if (m === null) return null;
+  const sa = await fetchSynAck();
+  if (sa === null) return null;
   let maint;
   if (m.error) {
     maint = `<p class="error">${esc(m.error.code)}: ${esc(m.error.detail ?? m.error.title)}</p>`;
@@ -3216,6 +3314,24 @@ async function renderCloud() {
       <button data-cmd="maint-open" type="submit" class="cmd" data-confirm="maintOpen">${esc(tr("Open window"))}</button>
     </form>`;
   }
+  let syn;
+  if (sa.error) {
+    syn = `<p class="error">${esc(sa.error.code)}: ${esc(sa.error.detail ?? sa.error.title)}</p>`;
+  } else if (sa.active) {
+    syn = `<div class="countdown"><span id="syn-remaining" class="hero num" data-expires="${esc(sa.expires_at)}">${Math.floor(sa.remaining_s / 60)}:${String(sa.remaining_s % 60).padStart(2, "0")}</span><span class="muted">${esc(tr("remaining · until {time}", { time: fmtTime(sa.expires_at) }))}</span></div>
+      <p class="note warn">${esc(tr("The cloud believes its writes applied; the inverter is untouched. Synthetic successes end at the deadline."))}</p>
+      ${sa.capturing ? `<p class="note">${esc(tr("Recording this window's traffic (see Captures below)."))}</p>` : ""}
+      <button type="button" class="cmd danger" data-cmd="syn-close" data-confirm="synClose" hx-delete="${API}/synthetic-ack" hx-swap="none">${esc(tr("Close window now"))}</button>`;
+  } else {
+    syn = `<p class="small">${esc(tr("Recon: the cloud is told a write applied although the inverter is untouched, so the requests that follow a real write are emitted and captured. Capped at 15 minutes; every open and close is audited. Installer role."))}</p>
+    <form data-cmd="syn-open" hx-post="${API}/synthetic-ack" hx-encoding="json" hx-swap="none">
+      <div class="chips" role="radiogroup" aria-label="${esc(tr("Duration"))}">
+        ${["5m", "10m", "15m"].map((d) => `<label class="chipradio"><input type="radio" name="duration" value="${d}" ${d === "10m" ? "checked" : ""}><span>${d}</span></label>`).join("")}
+      </div>
+      <label class="row"><input type="checkbox" name="capture"> <span>${esc(tr("Record the traffic"))} <span class="muted small">${esc(tr("— a byte-exact copy of everything in the window, kept until you delete it"))}</span></span></label>
+      <button data-cmd="syn-open" type="submit" class="cmd" data-confirm="synOpen">${esc(tr("Open window"))}</button>
+    </form>`;
+  }
   const [caps, fws] = await Promise.all([fetchCaptures(), fetchFirmware()]);
   return `
   ${pageHead(tr("FoxESS cloud"), esc(tr("How much of the FoxESS cloud this inverter may talk to.")))}
@@ -3224,6 +3340,10 @@ async function renderCloud() {
     <article class="panel">
       <div class="card-head"><h3>${esc(tr("Maintenance window"))}</h3><span class="chip ${m.active ? "warn" : "muted"}">${esc(m.active ? tr("open") : tr("closed"))}</span></div>
       ${maint}
+    </article>
+    <article class="panel">
+      <div class="card-head"><h3>${esc(tr("Synthetic-ack window"))}</h3><span class="chip ${sa.active ? "warn" : "muted"}">${esc(sa.active ? tr("open") : tr("closed"))}</span></div>
+      ${syn}
     </article>
     ${fws === null ? "" : firmwarePanel(fws)}
     ${caps === null ? "" : capturesPanel(caps)}
@@ -3328,16 +3448,18 @@ async function firmwareDelete(id) {
   render();
 }
 
-// live countdown for an open window
+// live countdown for an open window (maintenance and synthetic-ack)
 function afterCloud() {
-  const el = byId("maint-remaining");
-  if (!el) return;
-  const end = new Date(el.dataset.expires).getTime();
-  S.maintTimer = setInterval(() => {
-    const s = Math.max(0, Math.round((end - Date.now()) / 1000));
-    el.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
-    if (s === 0) { clearInterval(S.maintTimer); render(); }
-  }, 1000);
+  for (const [id, key] of [["maint-remaining", "maintTimer"], ["syn-remaining", "synTimer"]]) {
+    const el = byId(id);
+    if (!el) continue;
+    const end = new Date(el.dataset.expires).getTime();
+    S[key] = setInterval(() => {
+      const s = Math.max(0, Math.round((end - Date.now()) / 1000));
+      el.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+      if (s === 0) { clearInterval(S[key]); render(); }
+    }, 1000);
+  }
 }
 
 // ---------- frame messages ----------
@@ -3518,7 +3640,7 @@ function clockTolerancePanel(ctx) {
   const cur = ctx.val("site.clock_tolerance_s") ?? 5;
   return `<article class="panel field-panel">
     ${stepHead(null, tr("Clock keeping"))}
-    <p class="muted small">${esc(tr("foxesslocal sets the inverter's clock to the site's time when it is off by at least this much (at most once an hour, and only while this machine's clock is synchronised). The inverter runs its schedule on its clock. The FoxESS cloud set it to the second every few hours."))}</p>
+    <p class="muted small">${esc(tr("foxesslocal corrects the inverter's clock when it is off by at least this much (at most once an hour, and only while this machine's clock is synchronised). While the clock keeps drifting the same way, each correction sets it further the other way, up to almost this much, so corrections are needed less often. The inverter runs its schedule on its clock. The FoxESS cloud set it to the second every few hours."))}</p>
     <label>${esc(tr("Tolerance (seconds)"))}<input type="number" id="setup-clock-tol" min="2" max="60" step="1" value="${esc(String(cur))}"></label>
     <p class="muted small">${esc(tr("Currently {n} s ({source}).", { n: cur, source: SOURCE_TEXT[ctx.src("site.clock_tolerance_s")] ?? "" }))}</p>
     <div class="btn-row">
@@ -4090,6 +4212,29 @@ function scheduleBody(f) {
       if (exp.value.trim() !== "") exportLimit = iv(exp);
       else if (held != null && held < 99999) exportLimit = 100000;
     }
+    // the window's import limit: as typed (0 is a real value); empty
+    // keeps what the inverter holds (absent from the request)
+    let importLimit;
+    const imp = q("imp");
+    if (enabled && imp && imp.value.trim() !== "") importLimit = iv(imp);
+    // a force window's after-cutoff action and from-PV flag: sent when
+    // the inverter's held value is known (the cloud pushes the full
+    // table), otherwise only once the control moved away from its
+    // rendered initial state — never turn an unknown flag off by
+    // accident. forceRow re-reads the mode select: it may have changed
+    // since render.
+    const forceRow = FORCE_MODES.includes(q("mode").value);
+    const afterSel = q("after");
+    const pvBox = q("pv");
+    let afterCutoff, pv;
+    if (enabled && forceRow && afterSel) {
+      const held = afterSel.dataset.held;
+      if (held !== "" || afterSel.value !== afterSel.dataset.init) afterCutoff = afterSel.value;
+    }
+    if (enabled && forceRow && pvBox) {
+      const held = pvBox.dataset.held;
+      if (held !== "" || (pvBox.checked ? "1" : "0") !== pvBox.dataset.init) pv = pvBox.checked;
+    }
     groups.push({
       index: i,
       enabled,
@@ -4101,6 +4246,9 @@ function scheduleBody(f) {
       fd_soc_pct: enabled ? iv(q("fdsoc")) : 0,
       fd_pwr_w: enabled ? iv(q("fdpwr")) : 0,
       ...(exportLimit != null ? { export_limit_w: exportLimit } : {}),
+      ...(importLimit != null ? { import_limit_w: importLimit } : {}),
+      ...(afterCutoff != null ? { after_cutoff: afterCutoff } : {}),
+      ...(pv != null ? { pv } : {}),
     });
   }
   return { enabled: f.querySelector('[name="enabled"]')?.checked ?? false, groups };
@@ -4213,6 +4361,8 @@ document.addEventListener("click", async (e) => {
     case "setup-m2":
     case "setup-soc-estimate":
     case "setup-soc-estimate-reset":
+    case "setup-clock-tol":
+    case "setup-clock-tol-reset":
     case "setup-set-clock":
     case "setup-capacity":
     case "setup-access":
@@ -4263,7 +4413,7 @@ document.addEventListener("submit", (e) => {
     e.preventDefault();
     const action = e.submitter?.name === "action" ? e.submitter.value : S.auditFilters.action;
     S.auditFilters = { source: e.target.source.value.trim(), action };
-    S.audit = { items: [], before: null, exhausted: false };
+    S.audit = { items: [], before: null, exhausted: false, stale: false };
     render();
   } else if (e.target.id === "messages-form") {
     e.preventDefault();
@@ -4294,8 +4444,16 @@ document.addEventListener("change", (e) => {
     if (e.target.checked) g.querySelector("details").open = true;
   } else if (e.target.name?.endsWith("-mode")) {
     const force = FORCE_MODES.includes(e.target.value);
-    g.querySelector(".force").hidden = !force;
+    g.querySelectorAll(".force").forEach((el) => { el.hidden = !force; });
     g.className = g.className.replace(/k-\w+/, "k-" + schedKind(e.target.value));
+    // keep the force-row labels truthful until the next render: the power
+    // label and the solar checkbox label follow the mode now (greptile
+    // P2, 2026-12-20).
+    const chgNow = e.target.value === "force-charge";
+    const powLab = g.querySelector('input[name$="-fdpwr"]')?.closest("label");
+    if (powLab?.firstChild) powLab.firstChild.textContent = chgNow ? tr("Charge from grid") : tr("Power");
+    const pvLab = g.querySelector('input[name$="-pv"]')?.closest("label");
+    if (pvLab?.lastChild) pvLab.lastChild.textContent = " " + (chgNow ? tr("Charge from solar") : tr("Discharge with solar"));
   }
 });
 

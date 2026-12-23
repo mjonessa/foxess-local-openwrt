@@ -28,6 +28,11 @@ const (
 // ErrNoZone is an empty or non-IANA zone name.
 var ErrNoZone = errors.New("siteclock: not a time zone name (want Area/City, e.g. Australia/Melbourne)")
 
+// ErrSlotBusy reports a clock write the gateway refused because its
+// slot is held (a poll read in flight): the wall time is stale by now,
+// so the syncer re-aims and retries instead of landing it late.
+var ErrSlotBusy = errors.New("siteclock: the gateway's slot is busy")
+
 // Zone loads an IANA zone by name. "Local" (the host's zone) is not a
 // site zone.
 func Zone(name string) (*time.Location, error) {

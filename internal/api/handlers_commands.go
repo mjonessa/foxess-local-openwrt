@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"foxesslocal/internal/gateway"
@@ -23,6 +24,7 @@ type commandResponse struct {
 	status     int
 	body       any
 	retryAfter time.Duration // > 0: a Retry-After header (write_budget)
+	err        error         // the gateway refusal, if Submit failed
 }
 
 // commandAuditDetail is the /audit row for one operator command (the
@@ -140,10 +142,21 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 		writeProblem(w, http.StatusBadRequest, *p)
 		return
 	}
+	// the audit row names what the save changed, not just the registers
+	// it wrote: diff against the table the store knew before the write
+	summary := "schedule push (48000 enabled, 48010 x80)"
+	if held, _, err := s.storedSchedule(); err == nil && len(held.Groups) > 0 {
+		// the table alone omits the window export limits: the diff needs
+		// them from the parameter block, or every held limit reads "none"
+		s.groupParams(held.Groups)
+		if d := scheduleChangeSummary(held, readBack, req.Groups); d != "" {
+			summary = "schedule push: " + d
+		}
+	}
 	resp := s.runCommand(r, tk, gateway.Command{
 		Kind:   gateway.KindSchedule,
 		Params: params,
-	}, "schedule push (48000 enabled, 48010 x80)", readBack)
+	}, summary, readBack)
 	s.writeCommand(w, resp)
 }
 
@@ -175,7 +188,9 @@ func (s *Server) commandOutcome(out workerOut, tk Token, summary string, readBac
 				Detail: fmt.Sprintf("write refused for %s by %s: %v", summary, tk.Name, out.submitErr),
 			})
 		}
-		return s.submitResponse(out.submitErr)
+		resp := s.submitResponse(out.submitErr)
+		resp.err = out.submitErr
+		return resp
 	case out.queued:
 		return commandResponse{status: http.StatusServiceUnavailable, body: offlineProblem("no active inverter flow; the command stays queued")}
 	case out.waitErr == nil && out.res.Status == gateway.StatusAcked:
@@ -191,12 +206,21 @@ func (s *Server) commandOutcome(out workerOut, tk Token, summary string, readBac
 		if detail == "" {
 			detail = "the command expired before the device read back"
 		}
-		return commandResponse{status: http.StatusBadGateway, body: problem{
+		p := problem{
 			Title:   "Command failed",
 			Code:    "command_failed",
 			Applied: confirmedNo,
 			Detail:  detail,
-		}}
+		}
+		if rf := out.res.Refused; rf != nil {
+			// the inverter refused a write: its exception code; a paced
+			// write phase may have landed earlier frames
+			p.InverterException = &rf.Code
+			if rf.Applied > 0 {
+				p.Applied = confirmedPartial
+			}
+		}
+		return commandResponse{status: http.StatusBadGateway, body: p}
 	default:
 		return commandResponse{status: http.StatusGatewayTimeout, body: problem{
 			Title:   "Command failed",
@@ -248,19 +272,27 @@ func (s *Server) commandWorker(ctx context.Context, tk Token, cmd gateway.Comman
 	out.res, out.waitErr = s.gw.Wait(wctx, id)
 	confirmed := confirmedUnknown
 	if out.waitErr == nil {
-		switch out.res.Status {
-		case gateway.StatusAcked:
-			confirmed = confirmedYes
-		case gateway.StatusFailed, gateway.StatusExpired:
-			confirmed = confirmedNo
-		case gateway.StatusQueued, gateway.StatusInFlight:
-			// Queued/InFlight are not Wait results (Wait blocks
-			// until the terminal state).
-			confirmed = confirmedUnknown
-		}
+		confirmed = confirmedOf(out.res)
 	}
 	s.auditCommand(tk, auditSummary(summary, out.res), confirmed)
 	done <- out
+}
+
+// confirmedOf is the audit row's confirmation of a Wait result.
+func confirmedOf(res gateway.Result) string {
+	switch res.Status {
+	case gateway.StatusAcked:
+		return confirmedYes
+	case gateway.StatusFailed, gateway.StatusExpired:
+		if rf := res.Refused; rf != nil && rf.Applied > 0 {
+			return confirmedPartial // refused after earlier writes landed
+		}
+		return confirmedNo
+	case gateway.StatusQueued, gateway.StatusInFlight:
+		// Queued/InFlight are not Wait results (Wait blocks until the
+		// terminal state).
+	}
+	return confirmedUnknown
 }
 
 // auditSummary marks a command the inverter already held: acknowledged
@@ -365,6 +397,7 @@ func (s *Server) auditCommand(tk Token, summary, confirmed string) {
 const (
 	confirmedYes           = "yes"
 	confirmedNo            = "no"
+	confirmedPartial       = "partial"
 	confirmedUnknown       = "unknown"
 	confirmedNotApplicable = "not-applicable"
 )
@@ -438,6 +471,19 @@ type scheduleGroupReq struct {
 	// ExportLimitW is the window's own export limit (its parameter
 	// block's r3:r4; 100000 = none). Absent keeps what the inverter holds.
 	ExportLimitW *int `json:"export_limit_w,omitempty"`
+	// ImportLimitW is the window's own import limit (its parameter
+	// block's r1:r2). Absent keeps what the inverter holds.
+	ImportLimitW *int `json:"import_limit_w,omitempty"`
+	// AfterCutoff is a force window's action once it reaches its cut-off
+	// SoC: "standby" (wire 1) or "self-use" (wire 3). The cloud's Back Up
+	// and Feed in Priority options collapse to 3 on the wire and their
+	// distinction rides a follow-up 15200 r3 request we do not replicate
+	// (profile §5), so only the two distinguished codes are offered.
+	// Absent keeps what the inverter holds.
+	AfterCutoff *string `json:"after_cutoff,omitempty"`
+	// PV is the window's from-PV power flag (57000+50·(k−1) r6:
+	// true = 20000, false = 0). Absent keeps what the inverter holds.
+	PV *bool `json:"pv,omitempty"`
 }
 
 // exportLimitNone is a window's "no export limit" (the cloud's value).
@@ -499,6 +545,174 @@ const (
 	slotFdPwrMaxW = 10500
 )
 
+// pvChargeOnW is the from-PV power word's on value (the group
+// parameter block's r6: 0 = off).
+const pvChargeOnW = 20000
+
+// scheduleChangeSummary describes what a schedule save changes, for the
+// audit row: the master switch and each group's changed fields, old →
+// new. A group that stays off contributes nothing — an off group's
+// stored fields are placeholders — and an on/off flip is reported as
+// such. sent carries what the request explicitly set per group: the
+// window limits' values and the presence of the optional after-cutoff
+// / from-PV fields — the read-back omits them, and an absent field
+// keeps what the inverter holds. An empty old schedule means no
+// baseline is known (not "off"): no diff.
+func scheduleChangeSummary(old, next Schedule, sent []scheduleGroupReq) string {
+	var parts []string
+	// old.Enabled is "off" only against a known table: an empty old
+	// schedule means the store had never read one (unknown, not off)
+	if len(old.Groups) > 0 && old.Enabled != next.Enabled {
+		parts = append(parts, "scheduler "+boolFlip(old.Enabled))
+	}
+	oldByIndex := make(map[int]ScheduleGroup, len(old.Groups))
+	for _, g := range old.Groups {
+		oldByIndex[g.Index] = g
+	}
+	sentExport := make(map[int]int, len(sent)) // index → limit; only explicit ones
+	sentImport := make(map[int]int, len(sent))
+	sentAfter := make(map[int]bool, len(sent)) // index → after_cutoff explicitly sent
+	sentPV := make(map[int]bool, len(sent))    // index → pv explicitly sent
+	for i := range sent {
+		if sent[i].ExportLimitW != nil {
+			sentExport[sent[i].Index] = *sent[i].ExportLimitW
+		}
+		if sent[i].ImportLimitW != nil {
+			sentImport[sent[i].Index] = *sent[i].ImportLimitW
+		}
+		if sent[i].AfterCutoff != nil {
+			sentAfter[sent[i].Index] = true
+		}
+		if sent[i].PV != nil {
+			sentPV[sent[i].Index] = true
+		}
+	}
+	for _, g := range next.Groups {
+		o, ok := oldByIndex[g.Index]
+		if !ok {
+			continue
+		}
+		parts = append(parts, scheduleGroupDiff(o, g, sentExport, sentImport, sentAfter, sentPV)...)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// scheduleGroupDiff names one group's changes, old → new. An on/off
+// flip is its only part (an off group's other fields are placeholders);
+// two off groups contribute nothing.
+func scheduleGroupDiff(o, g ScheduleGroup, sentExport, sentImport map[int]int, sentAfter, sentPV map[int]bool) []string {
+	if o.Enabled != g.Enabled {
+		return []string{fmt.Sprintf("G%d %s", g.Index, boolFlip(o.Enabled))}
+	}
+	if !g.Enabled {
+		return nil
+	}
+	var parts []string
+	if o.Start != g.Start || o.End != g.End {
+		parts = append(parts, fmt.Sprintf("G%d window %s–%s → %s–%s", g.Index, o.Start, o.End, g.Start, g.End))
+	}
+	if o.WorkMode != g.WorkMode {
+		parts = append(parts, fmt.Sprintf("G%d mode %s → %s", g.Index, o.WorkMode, g.WorkMode))
+	}
+	if o.MaxSocPct != g.MaxSocPct {
+		parts = append(parts, fmt.Sprintf("G%d max SoC %d%% → %d%%", g.Index, o.MaxSocPct, g.MaxSocPct))
+	}
+	if o.MinSocOnGridPct != g.MinSocOnGridPct {
+		parts = append(parts, fmt.Sprintf("G%d min SoC %d%% → %d%%", g.Index, o.MinSocOnGridPct, g.MinSocOnGridPct))
+	}
+	if o.FdSocPct != g.FdSocPct {
+		parts = append(parts, fmt.Sprintf("G%d target SoC %d%% → %d%%", g.Index, o.FdSocPct, g.FdSocPct))
+	}
+	if o.FdPwrW != g.FdPwrW {
+		parts = append(parts, fmt.Sprintf("G%d power %d W → %d W", g.Index, o.FdPwrW, g.FdPwrW))
+	}
+	parts = append(parts, schedulePointerFieldDiff(o, g, sentAfter, sentPV)...)
+	if v, ok := sentExport[g.Index]; ok && limitLabel(v) != limitLabelPtr(o.ExportLimitW) {
+		parts = append(parts, fmt.Sprintf("G%d export limit %s → %s", g.Index, limitLabelPtr(o.ExportLimitW), limitLabel(v)))
+	}
+	if v, ok := sentImport[g.Index]; ok && limitLabel(v) != limitLabelPtr(o.ImportLimitW) {
+		parts = append(parts, fmt.Sprintf("G%d import limit %s → %s", g.Index, limitLabelPtr(o.ImportLimitW), limitLabel(v)))
+	}
+	return parts
+}
+
+// schedulePointerFieldDiff names a group's pointer-field changes (the
+// after-cutoff action and the from-PV flag), gated on the request
+// having sent them: an omitted field keeps what the inverter holds and
+// summarizes nothing, like the window limits. An end the request or
+// the stored read does not know reads "unknown".
+func schedulePointerFieldDiff(o, g ScheduleGroup, sentAfter, sentPV map[int]bool) []string {
+	var parts []string
+	if sentAfter[g.Index] &&
+		((o.AfterCutoff == nil) != (g.AfterCutoff == nil) ||
+			(o.AfterCutoff != nil && g.AfterCutoff != nil && *o.AfterCutoff != *g.AfterCutoff)) {
+		parts = append(parts, fmt.Sprintf("G%d after cutoff %s → %s", g.Index,
+			afterCutoffLabel(o.AfterCutoff), afterCutoffLabel(g.AfterCutoff)))
+	}
+	if sentPV[g.Index] &&
+		((o.PV == nil) != (g.PV == nil) || (o.PV != nil && g.PV != nil && *o.PV != *g.PV)) {
+		parts = append(parts, fmt.Sprintf("G%d from-PV %s", g.Index, boolFlipPtr(o.PV, g.PV)))
+	}
+	return parts
+}
+
+// boolFlip names an on/off change.
+func boolFlip(was bool) string {
+	if was {
+		return "on → off"
+	}
+	return "off → on"
+}
+
+// Summary label ends for optional pointer fields: an end the request
+// or the stored read does not know reads "unknown".
+const (
+	summaryUnknown = "unknown"
+	summaryOn      = "on"
+	summaryOff     = "off"
+)
+
+func afterCutoffLabel(v *string) string {
+	if v == nil {
+		return summaryUnknown
+	}
+	return *v
+}
+
+// boolFlipPtr names a pointer-flag flip old → new: each end reads from
+// its own value, so the direction follows the new value — turning an
+// unknown flag on reads "unknown → on", and an omitted flag against a
+// held false never claims a turn-on.
+func boolFlipPtr(was, now *bool) string {
+	return summaryEnd(was) + " → " + summaryEnd(now)
+}
+
+func summaryEnd(v *bool) string {
+	if v == nil {
+		return summaryUnknown
+	}
+	if *v {
+		return summaryOn
+	}
+	return summaryOff
+}
+
+// limitLabel names a window power limit (export or import);
+// exportLimitNone reads "none".
+func limitLabel(w int) string {
+	if w >= exportLimitNone {
+		return "none"
+	}
+	return fmt.Sprintf("%d W", w)
+}
+
+func limitLabelPtr(p *int) string {
+	if p == nil {
+		return "none"
+	}
+	return limitLabel(*p)
+}
+
 // validateSchedule checks the request (group count, and per group the
 // HH:MM, work-mode, range, and window rules, then the containment-only
 // overlap rule) and returns the gateway params plus the normalized
@@ -532,7 +746,8 @@ func validateSchedule(req scheduleRequest) (map[gateway.Param]int, Schedule, *pr
 }
 
 // validateScheduleGroup validates one group's fields (HH:MM, the
-// work-mode name; for an enabled group the 10..100 SoC fields, the
+// work-mode name; for an enabled group the 10..100 max and fd SoC, the
+// 0..100 min SoC on grid, the
 // 0..10500 power field, end > start) and returns its wire params (keys "<group>_<field>"), the
 // normalized read-back group, and — for an enabled group — the window
 // bounds in minutes (the group index is 1-based, the spec's).
@@ -555,6 +770,9 @@ func validateScheduleGroup(k int, g scheduleGroupReq) (map[gateway.Param]int, Sc
 	if p := exportParam(prefix, k, g.ExportLimitW, params, &out); p != nil {
 		return nil, ScheduleGroup{}, 0, 0, p
 	}
+	if p := importParam(prefix, k, g.ImportLimitW, params, &out); p != nil {
+		return nil, ScheduleGroup{}, 0, 0, p
+	}
 	if !g.Enabled {
 		// An unused group is normalized: the wire carries a cleared
 		// slot, which the gateway writes in the cloud's unused-group
@@ -567,21 +785,14 @@ func validateScheduleGroup(k int, g scheduleGroupReq) (map[gateway.Param]int, Sc
 		out.MaxSocPct, out.MinSocOnGridPct, out.FdSocPct = socMaxPct, slotSocMinPct, slotSocMinPct
 		return params, out, 0, 0, nil
 	}
-	socFields := []struct {
-		field string
-		v     int
-	}{
-		{prefix + ".max_soc_pct", g.MaxSocPct},
-		{prefix + ".min_soc_on_grid_pct", g.MinSocOnGridPct},
-		{prefix + ".fd_soc_pct", g.FdSocPct},
-	}
-	for _, f := range socFields {
-		if f.v < slotSocMinPct || f.v > socMaxPct {
-			return nil, ScheduleGroup{}, 0, 0, badFieldPtr(f.field, "must be in 10..100")
-		}
+	if p := groupSocBounds(prefix, g); p != nil {
+		return nil, ScheduleGroup{}, 0, 0, p
 	}
 	if g.FdPwrW < 0 || g.FdPwrW > slotFdPwrMaxW {
 		return nil, ScheduleGroup{}, 0, 0, badFieldPtr(prefix+".fd_pwr_w", "must be in 0..10500")
+	}
+	if p := afterCutoffPVParam(prefix, k, g, params); p != nil {
+		return nil, ScheduleGroup{}, 0, 0, p
 	}
 	if end <= start {
 		return nil, ScheduleGroup{}, 0, 0, badFieldPtr(prefix+".end", "end must be after start")
@@ -598,13 +809,28 @@ func validateScheduleGroup(k int, g scheduleGroupReq) (map[gateway.Param]int, Sc
 	} {
 		params[gateway.SlotParam(k, f)] = v
 	}
-	out.Enabled = true
-	out.WorkMode = g.WorkMode
-	out.MaxSocPct = g.MaxSocPct
-	out.MinSocOnGridPct = g.MinSocOnGridPct
-	out.FdSocPct = g.FdSocPct
-	out.FdPwrW = g.FdPwrW
+	fillEnabledGroup(g, &out)
 	return params, out, start, end, nil
+}
+
+// groupSocBounds checks an enabled group's SoC fields: max and fd SoC
+// 10..100 (the installer's range); min SoC on grid 0..100 — the inverter
+// judges a value below the schema's 10, and its refusal is reported
+// (owner, 2026-12-16).
+func groupSocBounds(prefix string, g scheduleGroupReq) *problem {
+	for _, f := range []struct {
+		field  string
+		v, min int
+	}{
+		{prefix + ".max_soc_pct", g.MaxSocPct, slotSocMinPct},
+		{prefix + ".min_soc_on_grid_pct", g.MinSocOnGridPct, 0},
+		{prefix + ".fd_soc_pct", g.FdSocPct, slotSocMinPct},
+	} {
+		if f.v < f.min || f.v > socMaxPct {
+			return badFieldPtr(f.field, fmt.Sprintf("must be in %d..%d", f.min, socMaxPct))
+		}
+	}
+	return nil
 }
 
 // exportParam validates a group's export limit (nil: none asked) into
@@ -620,6 +846,77 @@ func exportParam(prefix string, k int, exp *int, params map[gateway.Param]int, o
 	params[gateway.SlotParam(k, gateway.SlotExportLimit)] = v
 	out.ExportLimitW = &v
 	return nil
+}
+
+// importParam validates one window's import limit and records it; the
+// scale and the sentinel match the export limit.
+func importParam(prefix string, k int, imp *int, params map[gateway.Param]int, out *ScheduleGroup) *problem {
+	if imp == nil {
+		return nil
+	}
+	v := *imp
+	if v < 0 || v > exportLimitNone {
+		return badFieldPtr(prefix+".import_limit_w", "must be in 0..100000")
+	}
+	params[gateway.SlotParam(k, gateway.SlotImportLimit)] = v
+	out.ImportLimitW = &v
+	return nil
+}
+
+// afterCutoffPVParam validates a group's after-cutoff action and
+// from-PV flag into their gateway params; absent keeps what the
+// inverter holds. Only the two distinguished after-cutoff codes are
+// accepted — the cloud's Back Up and Feed in Priority options collapse
+// to self-use on the wire (profile §5). Both fields belong to a
+// force window (force charge, force discharge or VPP discharge — the
+// modes whose rows render the controls): any other work mode refuses
+// them, so a partial client cannot make an unrelated save rewrite the
+// held words — a VPP window can hold a from-PV word outside 0 / 20000
+// (greptile P1, 2026-12-20).
+func afterCutoffPVParam(prefix string, k int, g scheduleGroupReq, params map[gateway.Param]int) *problem {
+	force := g.WorkMode == workModeForceCharge || g.WorkMode == workModeForceDischarge || g.WorkMode == workModeVPPDischarge
+	if g.AfterCutoff != nil && !force {
+		return badFieldPtr(prefix+".after_cutoff", "only force-charge, force-discharge and VPP discharge windows accept it")
+	}
+	if g.PV != nil && !force {
+		return badFieldPtr(prefix+".pv", "only force-charge, force-discharge and VPP discharge windows accept it")
+	}
+	if g.AfterCutoff != nil {
+		code, ok := afterCutoffCodesReverse[*g.AfterCutoff]
+		if !ok {
+			return badFieldPtr(prefix+".after_cutoff", "must be \"standby\" or \"self-use\"")
+		}
+		params[gateway.SlotParam(k, gateway.SlotAfterAction)] = code
+	}
+	if g.PV != nil {
+		v := 0
+		if *g.PV {
+			v = pvChargeOnW
+		}
+		params[gateway.SlotParam(k, gateway.SlotPVCharge)] = v
+	}
+	return nil
+}
+
+// fillEnabledGroup copies the validated request fields into the
+// normalized read-back group for an enabled group: it echoes what was
+// sent, and an absent after-cutoff / from-PV field leaves the read-back
+// unset (the inverter keeps what it holds).
+func fillEnabledGroup(g scheduleGroupReq, out *ScheduleGroup) {
+	out.Enabled = true
+	out.WorkMode = g.WorkMode
+	out.MaxSocPct = g.MaxSocPct
+	out.MinSocOnGridPct = g.MinSocOnGridPct
+	out.FdSocPct = g.FdSocPct
+	out.FdPwrW = g.FdPwrW
+	if g.AfterCutoff != nil {
+		name := *g.AfterCutoff
+		out.AfterCutoff = &name
+	}
+	if g.PV != nil {
+		v := *g.PV
+		out.PV = &v
+	}
 }
 
 // badFieldPtr is badField with a pointer (the validate helpers

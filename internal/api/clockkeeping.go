@@ -1,6 +1,9 @@
 package api
 
 import (
+	"fmt"
+	"time"
+
 	"foxesslocal/internal/platform"
 	"foxesslocal/internal/siteclock"
 )
@@ -39,8 +42,28 @@ func clockKeepingCheck(st siteclock.Status) Check {
 		c.Fix = "It is tried again within the hour. If it keeps failing, see Activity (source clock-sync) and the log (" + platform.Get().AppLogs + ")."
 	case st.Last != nil:
 		c.Detail = "last corrected at " + st.Last.At.UTC().Format(clockKeepingStamp) + ": " + st.Last.Summary
+		if l := st.Landing; l != nil {
+			c.Detail += "; it landed " + landingText(l.Landed-l.Aimed) + " its aim"
+		}
 	default:
 		c.Detail = "no correction needed since " + st.Since.UTC().Format(clockKeepingStamp)
 	}
 	return c
+}
+
+// landingText says how far a clock write landed from its aim: "30 ms
+// behind", "1.2 s ahead of", "on".
+func landingText(e time.Duration) string {
+	way := "ahead of"
+	if e < 0 {
+		way = "behind"
+	}
+	switch a := e.Abs(); {
+	case a < time.Millisecond:
+		return "on"
+	case a < time.Second:
+		return fmt.Sprintf("%d ms %s", a.Milliseconds(), way)
+	default:
+		return fmt.Sprintf("%.1f s %s", a.Seconds(), way)
+	}
 }

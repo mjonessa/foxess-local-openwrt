@@ -351,6 +351,10 @@ Seven app operations (12:21–12:26 local, session `1793840764468-1`) each produ
 | 12:25 | switch back to mode scheduler | 48000×10 with r0=1 |
 | 12:26 | enable future force-discharge + resume force charge | full push (21 writes); 48010 r0=1, r10=1 |
 
+**2026-12-17 live observation (telemetry_only; dropped frames via the audit API):** an app work-mode switch to self-use sent fn03 48000×10 read then fn10 48000×10 master-flag write (r0=0); with that write un-acked (gate drop) the cloud **aborted** the remaining writes — one app error code, no retry within 2 min. Consistent with the 12:23 row above (48000 r0=0 + fn06 41000=0), and adds that the sequence aborts at the first un-acked write.
+
+**Same session, 11:34:28Z (telemetry_only drop; verbatim payload from the frames log, `GET /api/v1/messages`):** a window power edit (10500 -> 10400 W on the 12:00-12:29 group) coincided with one observed fn10 48010 x80 write before the abort (further writes may have been queued behind it). Diffed against the concurrent 48010 x80 read response, the only field change is fd_pwr at row+6 (0x2904 -> 0x28A0); start/end pack (hour,min) as plain decimal bytes per word. Two layout differences from the read-back remain unexplained (§8 open items): the write rows place the windows at slot 1 where the read-back keeps a disabled placeholder at slot 1, and a default-band-shaped row changes minsoc 0x0F -> 0x0B together with fdsoc 10 -> 50 and fdpwr 0 -> 10500. A later Save in the same session (11:52:23Z, cut-off SoC 50 -> 44 on the 17:59-20:01 group, word +5, 0x32 -> 0x2C) resent the WHOLE table including the earlier dropped edit (fd_pwr 0x28A0) and reproduced the default-row rewrite byte-identically: the cloud push carries accumulated intent, not an ACK-confirmed delta. The same table was re-pushed at 11:57:03Z and 11:59:34Z after the 11:52:23Z drop; neither resend carried the After-cut-off change selected in the app dialog (Back Up on the 17:59-20:01 group), so that selection never entered the push queue. Pushes correlate with scheduler-screen interactions where attributable (Confirm at 11:57:03Z; the 12:02:26Z push followed the session cancel/create cycle); the 11:59:34Z resend remains unattributed, and the 11:34:28Z drop saw no resend for 18 min while the app was idle. The 2026-11-23 capture shows a successful scheduler push as a sequence - 48010 x80 first, then window param blocks (57000-57200, 15200), then mirror blocks (48090/48170/48330..., which carry the after byte at row+8), each preceded by an echo-read - so a telemetry-mode drop after the first write hides every later block. The synthetic-ACK window (D-037) echoes a dropped write toward the cloud so the sequence completes on the wire for capture; whether a later block carries a changed after-value remains open. Either the app never transmitted the selection or it rides a follow-up write that abort-on-missing-ACK hides (§8).
+
 **Register map (validated by the exact diffs across the three push events):**
 
 | Register | Meaning | Evidence |
@@ -373,8 +377,9 @@ Seven app operations (12:21–12:26 local, session `1793840764468-1`) each produ
 | 41200–41202 (2026-11-16) | `k121__limit_power`: 41200 LoadLimitPower W, 41201 GenerationLimitPower W, 41202 TBD (read 41200 ×5 = 14500, 14500, 0, 0, 0). Confirmed by cloud fn06 writes 41200 = 14400, 41201 = 14300. **LoadLimitPower caps the inverter's draw from its grid port — battery charging plus EPS pass-through combined** (measured 2026-11-17 force charge, fd_pwr 9948 W: at 6000 the grid-port intake (31008 − EPS) held 6.00 kW, and when a 3.8 kW EV load arrived on the UPS circuits the battery charge fell from 6.9 to 4.1 kW to keep it there; at 10000 it held 10.0 kW; the CT read intake + main-board load). GenerationLimitPower: presumably the output cap — untested. | frames table 21:31–21:32 AEDT |
 | 41029 (0xA045) | meter compensation, int16 signed (-500..500 W) | 12:24 op 41→51 wrote 0xFFCD = -51 (two's complement); installer view meter_compensation -51 (-500~500)W. Earlier read 0x90FF for 41 inconsistent — unexplained |
 | 57000 / 57050 / 57100 / 57150 / 57200 ×50 | **parameter blocks of schedule groups 1–5** (group k at 57000 + 50·(k−1)): r0 = 2 (constant), **r1:r2 import limit, r3:r4 export limit — U32 W, high word first** (0x0001:0x869F = 99999; the app's "no limit" is 99999 / 100000), **r6 = from-PV power** (20000 = "charge / discharge from PV" on, 0 = off), r49 stable per block (55810 / 9465; role open) | 2026-11-18 owner session (below): FC import limit 99999 → 35000 W = 57000 r1:r2 1:0x869F → 0:35000; FD export limit 100000 → 10000 W = 57050 r3:r4 1:0x86A0 → 0:10000; FC "charge from PV" off / on = 57000 r6 20000 → 0 → 20000; FD "discharge from PV" off = 57050 r6 20000 → 0; 57100 written only when the remaining-time (group 3) settings changed. **Groups 4–5 confirmed (2026-11-20 owner session, maintenance window):** the cloud wrote 57150 (group 4, a force charge: import / export 100000, PV on) and 57200 (group 5, the force discharge moved from group 2: export 10000, PV off — 57050's former values), recorded from the forwarded writes. **Group 6 confirmed (2026-11-21 05:59Z, owner's shift of every group down one through the cloud, to free group 1):** the cloud wrote 57000–57250 and the 48010 table (plus mirrors) in one push, each window's block moving with it (the 35 kW import cap 57000 → 57050, the force discharge's export 10000 / PV off 57200 → 57250). **Groups 7–8 (hypothesis):** 57300 / 57350 by the same stride; they read with the same layout (r0 = 2, no limits, PV on) but have never been written. The settings poll reads 57250+ as optional blocks (a refusal does not fail the round). **r49 is maintained by the inverter** (2026-11-21): the cloud writes back each slot's previously read r49, yet after the write the inverter reads a value that follows the block's contents (no limits + PV on → 55810 in every written slot; 35 kW import → 36821; export 10000 + PV off → 40213; never-written slots → 0). Not CRC-16/MODBUS, CCITT, XMODEM, KERMIT, ARC or a 16-bit sum / XOR over r0–r48; a writer's r49 is overwritten, so echoing the read value is harmless. **The 15000 family** (15000 + 50·(k−1)) is per slot too: the cloud writes the edited group's block with every push (15050 / 15100 / 15200 / 15250 as the force discharge moved), but all eight read identically (0xFFFF fill, r3 = 1, r10 = 2000, r49 = 0xFFFF), whatever was written (zeros). Role open; moving it between slots changes nothing readable. Supersedes the 11-05 "value − 65536" reading (that was the low word of the U32). **foxess-local writes r3:r4** (2026-11-29, D-034): a schedule write that sets a group's export limit reads its block and writes it back with only r3:r4 changed (r49 echoed; the inverter keeps it), in any work mode. |
-| 48010 +8 | **action after a force window's cut-off SoC: 1 standby, 3 self-use** | 2026-11-18 FC "after charging cutoff" standby → self-use = slot-1 r8 1 → 3; FD "after discharging cutoff" self-use reads 3. The eleven mirror blocks change 0 → 2 at the same moment (48090/48170: 1 → 3, like 48010) — their encoding is open. The gateway preserves +8/+9 from its read, so foxess-local's schedule writes keep it. |
-| 48010 +6 on a force-charge group | **0 = no charging from the grid** | 2026-11-18: the app's "charge from grid" off wrote r6 9948 → 0; on wrote 0 → 10500 (the maximum, not the earlier 9948). There is no separate flag — resolves the 11-05 open item "grid-charge-disable flag". |
+| 48010 +8 | **action after a force window's cut-off SoC: 1 standby, 3 self-use** | 2026-11-18 FC "after charging cutoff" standby → self-use = slot-1 r8 1 → 3; FD "after discharging cutoff" self-use reads 3. The eleven mirror blocks change 0 → 2 at the same moment (48090/48170: 1 → 3, like 48010) — their encoding is open. foxess-local writes +8 from intent when the operator sets it; mirror blocks still preserve it; the 15200 r3 follow-up is not replicated. +9 stays preserved from the read, and +8 when the operator leaves it alone. 2026-12-19 owner session: Back Up and Feed-in Priority both ride as 3 like the Self Use baseline — only Standby (1) is distinct on the row; 48090/48170 r48 tracked the main row (3→1→3 across saves 2-3) while the other mirrors' r48 fell 2→0 at save 2 and stayed 0. |
+| 15200 ×50 | **carried in every schedule push; r3 takes 1 on every push except 3 when Back Up was submitted and 2 when Feed-in Priority was submitted (2026-12-19 saves 2/3/5)** — candidate carrier of the feed-in/backup distinction the 48010 row collapses into 3; not a clean tracker either (save 2 submitted Standby yet r3 stayed 1) | 2026-12-19 owner session, capture 20261219T074919Z; role otherwise open |
+| 48010 +6 on a force-charge group | **0 = no charging from the grid** | 2026-11-18: the app's "charge from grid" off wrote r6 9948 → 0; on wrote 0 → 10500 (the maximum, not the earlier 9948). There is no separate flag — resolves the 11-05 open item "grid-charge-disable flag". foxess-local exposes this as the force-charge row's Charge from grid control. |
 | 48010 +3 = 9 | **a force discharge outside the spec enum (1–7), written by Amber (a VPP) through the FoxESS cloud** | Issue 1 bundle (2026-11-29, KH10 fw 1.73 / 1.03 / 1.71, a user's site, maintenance window then `full`): each Amber "force discharge" was one push of 48010 ×80, 57000 ×50 and 48000 ×10 (no mirror or 15000 blocks), all acknowledged. Start: group 1 enabled, now–+30 min (15:05–15:35), +3 = 9, +4 0x640A, +5 fd_soc 10, +6 fd_pwr 10000, +8 1 (standby); 57000 import 100000, export 0:0, r6 10000. Stop: the same group rewritten with +3 = 1 (self-use) and +5 = 100; not disabled. Battery power (31022) went from −0.7 kW (charging) to +3.4 kW within one 5 s poll of each start write and back after each stop, while AC output (31008) stayed ~3.36 kW (PV curtailed?). The FoxESS app's own force discharge on this firmware is 7. foxess-local names 9 `vpp-discharge`, counts it as a force discharge, and keeps it through a schedule write on a group the inverter holds it on; the gateway refuses it on any other group (`ErrModeNotHeld`). Whether 9 differs from 7 is open (§8). |
 
 Envelope func is a **per-session constant** (0x10 in the 11-04 session, 0xc7 in the 11-05 session) — all s2c frames of a session share it. Three small session-control frames (fn 0x80/0x81) arrive at connection start. 53400×16, 53100×10 are read but never written back. 57100×50 (same layout as 57000/57050) is written (first seen 14:22 batch).
@@ -403,7 +408,8 @@ carries 0.1 units.
 | 41037 | EPS recover SoC | % | 10–100 (illegal address on fw 1.73) | no |
 | 41038 (unconfirmed) | force charge power | W | 500–20000 W | no |
 | 41200 / 41201 | load / generation limit power | W | 0–65535 W | yes (2026-11-17, fn06) |
-| 48010 groups | max SoC from grid, min SoC on grid, fd SoC | % | 10–100 | yes (enabled groups; 2026-11-16) |
+| 48010 groups | max SoC from grid, fd SoC | % | 10–100 | yes (enabled groups; 2026-11-16) |
+| 48010 groups | min SoC on grid | % | 10–100 | yes, 0–100 (enabled groups; below 10 the inverter judges and a Modbus exception is reported — owner, 2026-12-16; untested on the wire, §8) |
 | 48010 groups | fd power | W | 0–10500 W | yes (2026-11-16) |
 
 The scheduler writes a cleared group in the cloud's unused-group shape
@@ -628,6 +634,67 @@ exposes 16 slots (`segmented_time_mode1/2`) — slots 9–16 have no distinct
 wire location observed; treat the 48010 table (8 groups) as the canonical
 surface.
 
+**Address bases of the ×80 push (2026-12-18 capture).** The fn10 ×80 push
+whose header Addr is 48010 carries its eight group rows at payload offsets
+10k (u16 BE). The device showed two layouts around the day's delivered
+writes: before them, a read of 48010×80 returned a ten-register preamble at
+48010–48019 with the groups at 48020+10k (06:09:46Z read-back); after the
+11:45–11:47Z delivered writes, the same read returns the groups at
+48010+10k (11:53:10Z read-back, every sampled register consistent).
+Hypothesis (one observation pair, §8): the inverter applies the payload at
+the header address, shifting every group one row left of the device's
+pre-write numbering. The pre-write block's leading ten registers are a
+disabled placeholder row, recovered from the 06:09:46Z c2s frame (3-byte
+header + eight rows: [0,0,0,1,25610,10,0,0,1,2] then the seven groups);
+the cloud payload instead carries eight groups with trailing placeholders.
+Whether the placeholder returns after a reboot, and which numbering the
+scheduler runtime uses pre-write, remain open (§8). Consequence while unresolved:
+KindSchedule is a positional read-modify-write (view and write-back share
+one parse), so operator edits round-trip to the same physical row and the
+shift cancels; what a never-written device shows instead is a phantom slot
+1 (the placeholder rendered as an empty window) and a device eighth group
+sitting beyond the x80 window (48090+, itself inference — nothing was ever
+read there), invisible and unreachable via the gateway while groups 1–7
+edit safely. The cloud `scheduler/status` reports
+`supportTimeSlot: 96` — fifteen-minute granularity over 24 h — consistent
+with the eight-group × twelve-block layout.
+
+**Push reconstruction (2026-12-18; telemetry-mode and maintenance-window captures).**
+Five consumer-app saves, each recorded as a full burst (48010 ×80, six or
+seven ×50 window blocks, eleven ×80 mirrors): every push equals the frozen device-
+mirror baseline plus only the fields of that one save — later pushes revert
+earlier saves' fields (backup action at 18:10 carried, gone at 18:12; 9310 W
+at 18:12, gone at 18:14). The mirror never moves while writes drop, so the
+reversion is expected under telemetry mode. Confirmed live (maintenance
+window, 2026-12-18, three saves): a two-window single save carried both
+fields; the following save, submitting only a third window's limit, still
+carried the first save's fields forward — the mirror advances with each
+delivered write and pushes accumulate. A final revert save restored the
+baseline faithfully, and no ghost value reappeared in any live push.
+Field fidelity: five of the six edits in the 18:09–18:13 sessions rode the
+wire (after-action on a charging row → 3; charge power 9310; charge-from-PV
+off as 57000 r6 → 0; import limit 25000 as the U32 pair r1:r2; export limit
+99633 as the U32 pair r3:r4, high word unchanged at 1); the sixth — the
+18:13 charge-from-grid off (row power stayed 10500 rather than an off value,
+and no small write followed) — showed no visible change in that save.
+Separately, the 17:50 feed-in action, from an earlier session, likewise
+showed no visible change (row4 after-code stayed at baseline 3; see Test 1
+below for why that is consistent with the edit having been carried). Test 1 (2026-12-18, four isolated saves on the charging row from a standby
+baseline) settles the enum: Backup and Self-use both submit code 3, Standby
+submits 1, and a lone charge-from-grid-off submits power 0; whether the 18:13 bundling masked it or the app missed
+it is undetermined. The observed wire enum for after-cutoff is only
+{1, 3}: every non-standby action collapses to 3, so the 18:09 backup edit
+and (per §8) the 17:50 feed-in edit are consistent with having been carried
+as 3 — invisible against a baseline of 3 — while Backup-on-wire is
+indistinguishable from Self-use. Whether the device distinguishes them at
+runtime, or the app collapses, is open. The ×50 block selection wavers with
+the same signal: the 15000 block (group 1) appears exactly when group-1's
+after-code differs from the mirror baseline; bursts submitting baseline
+after-codes omit it. Its r3 wavers independently of row0's code (the Backup
+saves carry 3, the Self-use save 1): possibly a finer action code that row0
+collapses, or fill noise — §5 marks this family unresolved; recorded as an
+observation only.
+
 ## 8. Open items
 
 - [x] Induced config capture (2026-11-05, 7 operations): §5 command map
@@ -645,6 +712,11 @@ surface.
       apart after a BMS correction the register did not follow). Compare
       the two over a full charge and a correction with the cloud in the
       loop (what the FoxESS app shows).
+- [ ] A schedule group's min SoC on grid below the installer's 10
+      (§5 48010, packed low byte): does the KH10 take it, refuse it
+      (Modbus exception, which foxess-local reports since 2026-12-16), or
+      take it and hold something else? Write e.g. 5 on one window and read
+      48010 back.
 - [ ] A window's export limit in self-use (§5 57000 r3:r4; D-034): does
       the KH10 hold export to a self-use group's limit (e.g. 0 W at
       midday with the battery full)? Every non-default limit seen on the
@@ -654,8 +726,87 @@ surface.
       how it differs from 7 (PV curtailment? the export limit 0 in its
       57000 block?), and whether other VPPs use it. Compare a mode-9 and a
       mode-7 window on the same site with PV up.
+- [ ] Ghost discharge power in the cloud schedule store (2026-12-18):
+      the cloud ×80 push for an edited force-discharge window carried
+      fdpwr=4250 W at payload r46 (device 48066 under the §7 offset); two
+      independent decoders agree (mon150 and the gateway `frames.decoded`
+      base64, u16 BE), while the device held 10500 W at 48066 (pre-write
+      layout; 48056 post-write), the app form showed 10500, and 4250
+      appeared nowhere in the consumer app, the
+      installer settings registry (692-key probe: only `k121__grid_code`
+      valid) or any device register. Origin open: a stale value in the
+      cloud's internal schedule store from an earlier write path that
+      never surfaced in a UI, or a transient app-side dirty value
+      submitted once at the 15:09 save (the "re-pushed on every save"
+      reading is falsified by the three-push comparison below).
+      Consequence if real: in full mode that window discharges at 4250 W, not the
+      displayed 10500 W. Three-push comparison (2026-12-18, telemetry
+      mode; all drops recorded in `frames`): the 15:09 standby edit
+      pushed {fdpwr=4250, after=1} — after matches the edit, power is
+      the ghost (form and device both 10500); the 17:49 no-change save
+      pushed the current state {10500, after=3} clean; the 17:50
+      feed-in-priority edit pushed {10500, after=3} — the pre-edit
+      state, and no second 48010 write follows through 06:52:30Z; under
+      Test 1's collapsed after-code enum ({1, 3} only) that is consistent
+      with the edit having been carried as 3, equal to the baseline. The ghost
+      therefore appeared exactly once; a change-save has not yet
+      faithfully carried an edit on the wire. Hypotheses, unseparated:
+      the cloud reconstructs the push table from a pre-edit mirror (a
+      race in the read-modify-write), or the app's Confirm submitted a
+      plain save without the edit (a no-change save also triggers a
+      push, so the burst shape alone cannot distinguish them).
+      Next: ask whether the app confirmed the 17:50 save (the clean
+      discriminator); the list row is weaker evidence than it looks —
+      if the list initializes from a device mirror, Self-use there is
+      not proof against store-side persistence, since telemetry mode
+      never moves the device. One further change-save, watched on the
+      wire, remains decisive. 2026-12-19 store-state evidence, not
+      resolution: scheduler/get under installer credentials shows every
+      fdpwr at 10500 — the ghost is not in the cloud store now; it was
+      transient or already cleaned. A raw-register
+      read adds nothing (the device side is already attested at 48066
+      by the gateway registers read-back). Optional probe left undone:
+      an FD-row label cycle (Backup/Self-use/Feed-in on the discharging
+      window) would show whether feed-in rides as 3 there too.
+- [ ] Schedule-table placeholder row: recovered contents
+      [0,0,0,1,25610,10,0,0,1,2] (disabled, 100:10 SoC, 10% target) from
+      the 06:09:46Z c2s 163 B frame; the live registers snapshot that held
+      it was overwritten by the 11:53:10Z read-back (upsert by addr).
+      Open: does the placeholder return after a reboot, and which numbering
+      (placeholder-inclusive or the cloud's) does the scheduler runtime use
+      on a device that has never taken a delivered write?
+      (See §7 address-bases note.)
+- [ ] Runtime numbering edge: if the inverter's write handler applies the
+      x80 payload at 48010+ while its scheduler runtime still reads the
+      placeholder-inclusive 48020+ region, delivered writes would leave the
+      device running a one-row-shifted schedule; post-write read/write
+      agreement suggests consistency, but runtime behavior is untested.
+- [ ] After-cutoff action field: the app edits it and the wire carries a
+      collapsed enum (standby=1, every other observed label=3), but the
+      cloud API shape is unobserved (scheduler/get never answered) and the
+      sim/integration contract has no field for it. Flagged, not
+      implemented. 2026-12-19: scheduler/get answers under installer
+      credentials; the union of its six entry schemas (enable, start/end
+      H+M, workMode, minsocongrid, fdsoc, fdpwr, maxsoc) carries no
+      after-cutoff field. Leading hypothesis, unproven: the app submits the
+      code client-side and the cloud store drops it — supported by that
+      absence, the reset-on-reopen (18:09) and the collapsed {1,3} wire
+      enum; op 1's post-save store poll is the confirmation test. Lean, not
+      decisive: no entry carries workMode Feedin although the 17:50 edit
+      targeted feed-in priority near entry 4's window (H2: the Confirm
+      submitted without the edit); modeList gives the canonical cloud label
+      set (Back Up / Feed-in Priority / Self Use …) to map against the wire
+      codes.
 - [ ] Grid-charge-disable flag register (ChargingTime group; ask owner to
-      dump the installer ChargingTime JSON).
+      dump the installer ChargingTime JSON). 2026-12-19: dumped via
+      setting/get key k121__charge_time — grid_flag1/2 plus start/end
+      time1/2, all zero/false on this site; the PV-side flag is not in this
+      family (pv_flag, pv_time, charging_time keys reject). The wire
+      encoding remains 57000 r6.
+- [ ] Per-window export/import limits in the cloud store: absent from
+      scheduler/get entries (2026-12-19) and from probed setting keys and
+      scheduler/limit/get — likely app-side until save, like the after-cutoff
+      code, or stored on an unprobed endpoint.
 - [ ] Limit-rounding step (set e.g. export 4973 → observe device rewrite).
       2026-11-16: fn10 41023 = [0, 4973] was accepted and echoed verbatim,
       but nothing read 41023 before the revert, so it remains open (repeat
@@ -744,6 +895,14 @@ surface.
       (`docs/recon/tools/probe-registers.sh`) and check against the live
       oracles: snap61 SoC + stored energy, pack voltage, PV ≈ 0 at night.
 
+- [ ] RTC write (§5, 40000 ×6): whether the inverter starts the written
+  second when the write arrives (its sub-second count restarts), as a
+  DS3231-style RTC does — the working hypothesis behind foxess-local's
+  aimed clock writes (D-036). Each automatic write is measured against
+  its aim once the readings after it narrow (`clock: write landed` in the
+  journal; the `clock_keeping` check): landings within tens of
+  milliseconds confirm it, a spread over a whole second refutes it.
+
 - [ ] Firmware (§6): the envelope device/fn of the task, transfer and
   acknowledgement frames (only payloads were recorded); the 57 B
   serial-led frame before a task; acknowledgement status values other
@@ -751,6 +910,10 @@ surface.
   (in-band like the master, or not at all); whether the
   transfer ID is random per transfer; whether the inverter reports flash
   progress or the result over this channel after the reboot.
+
+- [ ] Save-write slot alignment (observed 2026-12-17, telemetry_only drop): the cloud Save write to 48010 x80 places the enabled windows at slot 1, while the concurrent inverter read-back keeps a disabled placeholder at slot 1 (windows at slots 2-6). Applied literally, slot 1 would duplicate the first window content. Hypothesis: app/cloud and inverter firmware disagree on row alignment, or the app re-packs rows on Save. Not closable without an inverter echo (phase 2) or upstream knowledge.
+- [ ] Save-write default-row rewrite (observed 2026-12-17, same frame): beyond the user power edit, the Save write rewrites the default-band-shaped row: minsoc 0x0F -> 0x0B (matching the app System Min SOC display), fdsoc 10 -> 50, fdpwr 0 -> 10500, after-cutoff 0 -> 1. Hypothesis: Save syncs system-level settings into the default row. Unresolved.
+- [ ] After-cut-off enum codes for Feed-in Priority and Back Up (observed 2026-12-17 UI list: Self-use, Feed-in Priority, Back Up, Standby; decoded bytes so far 1=standby, 3=self-use). Observed: neither selection appeared in any 48010 payload: all seven pushes of 2026-12-17 (11:34-12:12Z, two sessions, two distinct selections - Back Up and Feed-in Priority) are byte-identical, the 12:12:05Z one matching the operator Confirm tap to the minute; the +8 word of the table stayed 0003 throughout. The 2026-11-23 capture proves scheduler pushes continue past the first write (param + mirror blocks) and that abort-on-missing-ACK hides them. HYPOTHESIS: the changed after-value rides a post-48010 block (unproven; mirrors carry row+8 bytes). COMPETING: the app drops or rejects the selection before queueing (also fits the unchanged +8 word, since the table itself carries an after slot). Settling needs full-mode or recorded-window observation.
 
 ## 9. Tooling
 

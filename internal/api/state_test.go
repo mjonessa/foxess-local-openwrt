@@ -87,7 +87,7 @@ func assertFullBattery(t *testing.T, st stateBody) {
 func wantScheduleGroups() []scheduleGroup {
 	groups := []scheduleGroup{
 		{Index: 1, Enabled: true, Start: testTime1101, End: testTime1359, WorkMode: workModeForceCharge, MaxSocPct: 80, MinSocOnGridPct: 20, FdSocPct: 90, FdPwrW: 15000},
-		{Index: 2, Enabled: true, Start: "18:00", End: "20:00", WorkMode: workModeForceDischarge, MaxSocPct: 50, MinSocOnGridPct: 10, FdSocPct: 30, FdPwrW: 8000},
+		{Index: 2, Enabled: true, Start: "18:00", End: tm2000, WorkMode: workModeForceDischarge, MaxSocPct: 50, MinSocOnGridPct: 10, FdSocPct: 30, FdPwrW: 8000},
 	}
 	for i := 2; i < 8; i++ {
 		groups = append(groups, scheduleGroup{Index: i + 1, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse})
@@ -312,16 +312,19 @@ type schedule struct {
 }
 
 type scheduleGroup struct {
-	Index           int    `json:"index"`
-	Enabled         bool   `json:"enabled"`
-	Start           string `json:"start"`
-	End             string `json:"end"`
-	WorkMode        string `json:"work_mode"`
-	MaxSocPct       int    `json:"max_soc_pct"`
-	MinSocOnGridPct int    `json:"min_soc_on_grid_pct"`
-	FdSocPct        int    `json:"fd_soc_pct"`
-	FdPwrW          int    `json:"fd_pwr_w"`
-	ExportLimitW    *int   `json:"export_limit_w,omitempty"`
+	Index           int     `json:"index"`
+	Enabled         bool    `json:"enabled"`
+	Start           string  `json:"start"`
+	End             string  `json:"end"`
+	WorkMode        string  `json:"work_mode"`
+	MaxSocPct       int     `json:"max_soc_pct"`
+	MinSocOnGridPct int     `json:"min_soc_on_grid_pct"`
+	FdSocPct        int     `json:"fd_soc_pct"`
+	FdPwrW          int     `json:"fd_pwr_w"`
+	ExportLimitW    *int    `json:"export_limit_w,omitempty"`
+	ImportLimitW    *int    `json:"import_limit_w,omitempty"`
+	AfterCutoff     *string `json:"after_cutoff,omitempty"`
+	PV              *bool   `json:"pv,omitempty"`
 }
 
 // contains is a substring check (JSON shape assertions).

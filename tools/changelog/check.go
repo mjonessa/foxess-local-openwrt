@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // semverRe is a release version as a section names it: vMAJOR.MINOR.PATCH,
@@ -71,7 +72,8 @@ func requiredLevel(from semver, cats []string) int {
 // than the level its categories call for (make tag's rule: BUMP may
 // raise it, never lower it). With tags (the repo's git tags), every
 // release tag has a section and every section but the newest has a
-// tag — the newest may be the release commit, made before its tag.
+// tag — the newest may be the release commit, made before its tag. No
+// line runs past the file's wrap (checkWidth).
 func check(text string, tags []string) error {
 	cl, err := parse(text)
 	if err != nil {
@@ -84,7 +86,40 @@ func check(text string, tags []string) error {
 	}
 	errs = checkSteps(vers, parsed, dates)
 	errs = append(errs, checkTags(vers, tags)...)
+	errs = append(errs, checkWidth(text)...)
 	return errors.Join(errs...)
+}
+
+// maxEntryWidth is the column CHANGELOG.md is hand-wrapped to: entries
+// fold at word boundaries so every line stays within it.
+const maxEntryWidth = 72
+
+// checkWidth flags lines wider than the wrap convention: the drift it
+// guards against is an entry written as one long line (the v0.8.0 clock
+// fixes ran to 340 characters while the file wraps at 72). A line whose
+// only excess is one unbreakable token longer than the limit - a path
+// or URL that cannot fold - is left alone.
+func checkWidth(text string) []error {
+	var errs []error
+	for i, line := range strings.Split(text, "\n") {
+		w := utf8.RuneCountInString(line)
+		if w <= maxEntryWidth {
+			continue
+		}
+		unbreakable := false
+		for tok := range strings.FieldsSeq(line) {
+			if utf8.RuneCountInString(tok) > maxEntryWidth {
+				unbreakable = true
+				break
+			}
+		}
+		if unbreakable {
+			continue
+		}
+		errs = append(errs, fmt.Errorf("%s:%d: line is %d columns (max %d): reflow at word boundaries",
+			file, i+1, w, maxEntryWidth))
+	}
+	return errs
 }
 
 // sectionErr is an error about one section, at its heading.

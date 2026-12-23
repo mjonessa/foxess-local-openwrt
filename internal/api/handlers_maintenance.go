@@ -50,9 +50,42 @@ func (s *Server) handleMaintenanceGet(w http.ResponseWriter, _ *http.Request, _ 
 
 // writeMaintenance answers with the window's state.
 func (s *Server) writeMaintenance(w http.ResponseWriter) {
+	s.sweepWindowCaptures()
 	v := maintenanceViewOf(s.maint.View())
-	v.Capturing = v.Active && s.capturing()
+	v.Capturing = v.Active && s.capWanted("maint") && s.capturing()
 	writeJSON(w, http.StatusOK, v)
+}
+
+// openMaintWindow claims the recording and opens the window under one
+// lock: a concurrent sweep must never see the gap between the two and
+// stop a recording that was just claimed (see openSynWindow).
+func (s *Server) openMaintWindow(d time.Duration, actor string, capture bool) (started bool, err error) {
+	s.winMu.Lock()
+	defer s.winMu.Unlock()
+	s.clearExpiredClaim("maint", s.maintLive())
+	started, err = s.capStart("maint", capture)
+	if err != nil {
+		return false, err
+	}
+	if _, err := s.maint.Open(d, actor); err != nil {
+		if started {
+			s.capClear("maint")
+		}
+		return false, err
+	}
+	return started, nil
+}
+
+// closeMaintWindow ends the window and releases its recording claim
+// under one lock.
+func (s *Server) closeMaintWindow(actor string) error {
+	s.winMu.Lock()
+	defer s.winMu.Unlock()
+	if err := s.maint.Close(actor); err != nil {
+		return err
+	}
+	s.capClear("maint")
+	return nil
 }
 
 // handleMaintenanceOpen is POST /maintenance (spec openMaintenance,
@@ -89,19 +122,16 @@ func (s *Server) handleMaintenanceOpen(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 
-	if _, err := s.maint.Open(d, tk.Name); err != nil {
+	// The recording starts before the window opens, under one lock: a
+	// failed open must never leave an unfettered window running
+	// without it, nor a sweep cut a recording that was just claimed.
+	if _, err := s.openMaintWindow(d, tk.Name, body.Capture); err != nil {
 		if errors.Is(err, forward.ErrDurationTooLong) {
 			writeProblem(w, http.StatusBadRequest, badField("duration", err.Error()))
 			return
 		}
 		s.internal(w, err)
 		return
-	}
-	if body.Capture {
-		if _, err := s.captures.Start(); err != nil {
-			s.internal(w, err)
-			return
-		}
 	}
 	s.writeMaintenance(w)
 }
@@ -110,7 +140,7 @@ func (s *Server) handleMaintenanceOpen(w http.ResponseWriter, r *http.Request, t
 // installer): closes the active window immediately (the configured
 // mode is back in force); 409 when none is active.
 func (s *Server) handleMaintenanceClose(w http.ResponseWriter, _ *http.Request, tk Token) {
-	if err := s.maint.Close(tk.Name); err != nil {
+	if err := s.closeMaintWindow(tk.Name); err != nil {
 		if errors.Is(err, forward.ErrNotActive) {
 			writeProblem(w, http.StatusConflict, problem{
 				Title:  "Maintenance not active",
@@ -121,9 +151,6 @@ func (s *Server) handleMaintenanceClose(w http.ResponseWriter, _ *http.Request, 
 		}
 		s.internal(w, err)
 		return
-	}
-	if s.captures != nil {
-		s.captures.Stop() // the window is over: so is its capture
 	}
 	s.writeMaintenance(w)
 }

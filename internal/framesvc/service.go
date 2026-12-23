@@ -175,6 +175,11 @@ type Service struct {
 	flows  map[string]*flow
 	active string // connID currently registered with the gateway
 
+	// synUntil / synOpenedAt bound the synthetic-ACK window (synack.go):
+	// zero means closed. Guarded by mu.
+	synUntil    time.Time
+	synOpenedAt time.Time
+
 	// actMu serialises the choice of the active flow with its
 	// registration (gw.SetFlow runs outside mu: a flushed command
 	// injects through the service)
@@ -537,8 +542,30 @@ func (s *Service) flow(connID string) *flow {
 // OnTLSResult implements hooks.TLSObserver: the client-leg TLS outcome is
 // audited.
 func (s *Service) OnTLSResult(c *hooks.Conn, r hooks.TLSResult) {
-	s.st.RecordAudit(s.clock(), "tls", fmt.Sprintf("%s %s %s", c.ID, r.Host, r.Result))
+	ver := tlsVersionLabel(r.Version)
+	s.st.RecordAudit(s.clock(), "tls", fmt.Sprintf("%s %s %s version=%s", c.ID, r.Host, r.Result, ver))
+	if r.Result != "success" {
+		// A non-success outcome is a failure mode to understand, not just
+		// a row: say it where the log shows it, with the offer and version.
+		slog.Warn("client-leg TLS outcome", "conn", c.ID, "host", r.Host,
+			"result", r.Result, "version", ver)
+	}
 	s.observe(Event{Kind: EventTLS, ConnID: c.ID, Host: r.Host, Result: r.Result})
+}
+
+// tlsVersionLabel names the negotiated client-leg TLS version for logs and
+// audits; 0 means no handshake completed.
+func tlsVersionLabel(v uint16) string {
+	switch v {
+	case 0:
+		return "none"
+	case 0x0303:
+		return "tls1.2"
+	case 0x0304:
+		return "tls1.3"
+	default:
+		return fmt.Sprintf("0x%04x", v)
+	}
 }
 
 // ---------- c2s: telemetry up, acks down ----------
@@ -574,7 +601,10 @@ func (s *Service) feedC2S(fl *flow, data []byte, now time.Time) ([]frame.Frame, 
 	}
 	askers := make([]asker, len(frames))
 	for i := range frames {
-		if kind, _ := frame.Decode(frames[i]); isAnswer(kind) {
+		// A refusal matches no frame class (the write reply's lead 0x92
+		// is past cfg91's 0x91; mbecho wants six bytes), so the gate
+		// admits the three-byte exception PDU explicitly.
+		if kind, _ := frame.Decode(frames[i]); isAnswer(kind) || isExceptionPayload(frames[i].Payload) {
 			askers[i] = fl.reqs.route(frames[i], now)
 		}
 	}
@@ -926,7 +956,7 @@ func (s *Service) onDataS2C(connID string, fl *flow, data []byte) hooks.Result {
 			if dropReason == "" {
 				dropReason = v.Reason
 			}
-			s.noteDrop(connID, fl, posture, v.Reason, now)
+			s.noteDropped(connID, fl, posture, v.Reason, kind, f, now)
 		}
 		s.st.RecordFrame(rec)
 		s.observeFirmwareTask(connID, kind, f.Payload, rec.Decision)

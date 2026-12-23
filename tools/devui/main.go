@@ -28,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nicois/prox/pkg/capture"
@@ -37,6 +38,7 @@ import (
 	"foxesslocal/internal/config"
 	"foxesslocal/internal/forward"
 	"foxesslocal/internal/frame"
+	"foxesslocal/internal/framesvc"
 	"foxesslocal/internal/fwstore"
 	"foxesslocal/internal/gateway"
 	"foxesslocal/internal/mcp"
@@ -96,10 +98,10 @@ func main() {
 		Version: *version, RawHours: 72, BucketDays: 365, Settings: set,
 	}), api.WithNotifier(notifier),
 		api.WithCaptures(wincap.New(filepath.Join(dir, "captures"), 256<<20, time.Now, "devui")),
+		api.WithSynAck(&demoSynAck{}),
 		api.WithFirmware(demoFirmware(filepath.Join(dir, "firmware"))),
 		api.WithClockEstimate(demoClock(time.Now())), api.WithClockKeeping(demoClockKeeping(time.Now())))
-	go apiH.RunOverrides(context.Background())
-	go apiH.RunActiveMode(context.Background())
+	runServerLoops(context.Background(), apiH)
 	go live(st, bus, &est, func() int { return set.Get().CapacityWh })
 	mux := http.NewServeMux()
 	mux.Handle("/api/v1/{rest...}", apiH)
@@ -545,6 +547,68 @@ func demoFirmware(dir string) *fwstore.Store {
 		URL: "https://example.invalid/gone?taskId=2", Size: 1858400, CRC: 30417,
 	})
 	return fs
+}
+
+// runServerLoops starts the API server's background loops.
+func runServerLoops(ctx context.Context, h *api.Server) {
+	go h.RunOverrides(ctx)
+	go h.RunActiveMode(ctx)
+	go h.RunCaptureSweep(ctx)
+}
+
+// demoSynAck is the minimal synthetic-ack window for the demo server:
+// the production seam lives in framesvc; devui only needs the UI surface
+// to open, count down and close. Duration rules mirror framesvc: positive
+// and within the 15-minute cap, and rejections carry the same sentinels so
+// the API handlers map them to 400/409 instead of 500.
+type demoSynAck struct {
+	mu        sync.Mutex
+	opened    bool
+	openedAt  time.Time
+	expiresAt time.Time
+}
+
+func (d *demoSynAck) Open(dur time.Duration, _ string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if dur <= 0 {
+		return errors.New("devui: synthetic-ack duration must be positive")
+	}
+	if dur > 15*time.Minute {
+		return framesvc.ErrSynAckTooLong
+	}
+	d.opened = true
+	d.openedAt = time.Now()
+	d.expiresAt = d.openedAt.Add(dur)
+	return nil
+}
+
+func (d *demoSynAck) Close(string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.opened || !time.Now().Before(d.expiresAt) {
+		return framesvc.ErrSynAckNotActive
+	}
+	d.opened = false
+	return nil
+}
+
+func (d *demoSynAck) Active() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.opened && time.Now().Before(d.expiresAt)
+}
+
+func (d *demoSynAck) OpenedAt() time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.openedAt
+}
+
+func (d *demoSynAck) ExpiresAt() time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.expiresAt
 }
 
 // demoClockKeeping is a clock syncer that corrected 52 s of drift an

@@ -13,6 +13,7 @@ import (
 // unnoticed for weeks); otherwise the last correction is shown.
 func TestClockKeepingCheck(t *testing.T) {
 	at := time.Date(2026, 12, 4, 2, 51, 0, 0, time.UTC)
+	setTo := "set to 13:51:00"
 	for _, c := range []struct {
 		name         string
 		st           siteclock.Status
@@ -22,7 +23,18 @@ func TestClockKeepingCheck(t *testing.T) {
 		{"nothing yet", siteclock.Status{Since: at.Add(-time.Hour)}, checkOK, "no correction needed since 2026-12-04 01:51Z", false},
 		{"host held", siteclock.Status{Held: "52 s ahead: not corrected (no NTP)", HostUnsynced: true}, checkWarn, "52 s ahead", true},
 		{"other held", siteclock.Status{Held: "11 h ahead: not corrected automatically"}, checkWarn, "11 h ahead", true},
-		{"corrected", siteclock.Status{Last: &siteclock.Event{At: at, Kind: siteclock.EventCorrected, Summary: "set to 13:51:00"}}, checkOK, "2026-12-04 02:51Z: set to 13:51:00", false},
+		{"corrected", siteclock.Status{Last: &siteclock.Event{At: at, Kind: siteclock.EventCorrected, Summary: setTo}}, checkOK, "2026-12-04 02:51Z: set to 13:51:00", false},
+		{"landed", siteclock.Status{
+			Last:    &siteclock.Event{At: at, Kind: siteclock.EventCorrected, Summary: setTo},
+			Landing: &siteclock.Landing{At: at, Aimed: -2500 * time.Millisecond, Landed: -2530 * time.Millisecond},
+		}, checkOK, "set to 13:51:00; it landed 30 ms behind its aim", false},
+		// The planned landing precedes the echo that stamps Last.At: the
+		// normal round trip, which used to hide the measurement (Greptile,
+		// 2026-12-16).
+		{"landed after the echo", siteclock.Status{
+			Last:    &siteclock.Event{At: at, Kind: siteclock.EventCorrected, Summary: setTo},
+			Landing: &siteclock.Landing{At: at.Add(-10 * time.Millisecond), Aimed: -2500 * time.Millisecond, Landed: -2530 * time.Millisecond},
+		}, checkOK, "set to 13:51:00; it landed 30 ms behind its aim", false},
 		{"failed", siteclock.Status{Last: &siteclock.Event{At: at, Kind: siteclock.EventFailed, Summary: "failed: budget"}}, checkWarn, "failed: budget", true},
 	} {
 		got := clockKeepingCheck(c.st)

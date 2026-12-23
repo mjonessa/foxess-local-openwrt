@@ -126,6 +126,9 @@ type Server struct {
 	noInverter func() bool
 	// clockKeeping is the clock syncer's state (WithClockKeeping).
 	clockKeeping func() siteclock.Status
+	// manualClockRetryGap is how long POST /clock/set waits between
+	// refusals while the gateway holds the slot behind a poll.
+	manualClockRetryGap time.Duration
 	// routes are the registered patterns ("METHOD /path"), in order: the
 	// spec parity test checks api/openapi.yaml against them.
 	routes []string
@@ -135,17 +138,30 @@ type Server struct {
 	st    *store.Store
 	gw    *gateway.Gateway
 	maint MaintenanceState
-	tok   *TokenStore
-	fwd   ForwardModeState
-	bus   *Bus
-	clock func() time.Time
-	info  ServerInfo
-	upd   UpdateService // nil: no self-upgrade in this host
+	// syn is the synthetic-ACK window seam (WithSynAck; nil: not offered)
+	syn SynAckWindow
+	tok *TokenStore
+	fwd ForwardModeState
+	// identityHint records [tls] identity_hint: the bundle manifest
+	// states it, so hint dormancy is visible in a reporter's artifact.
+	identityHint bool
+	bus          *Bus
+	clock        func() time.Time
+	info         ServerInfo
+	upd          UpdateService // nil: no self-upgrade in this host
 	// scanner runs read-only device scans (F8); nil: not offered
 	scanner *scan.Scanner
 	// captures records maintenance windows opened with capture (nil: not
 	// offered).
 	captures *wincap.Capturer
+	// capMu / capWant track which window holds the shared recording
+	// claim (handlers_captures.go)
+	capMu   sync.Mutex
+	capWant capWants
+	// winMu serialises a window's open/close (claim + window state) with
+	// the expiry sweep: a sweep must never see the gap between claiming
+	// the recording and opening the window
+	winMu sync.Mutex
 	// firmware keeps the cloud's firmware files (nil: not offered).
 	firmware *fwstore.Store
 	mux      *http.ServeMux
@@ -219,6 +235,7 @@ func New(st *store.Store, gw *gateway.Gateway, maint MaintenanceState, tok *Toke
 			PublicReadOnly: true, // config default ([access] public_read_only, spec §5.5)
 		},
 	}
+	s.manualClockRetryGap = manualClockRetryGap
 	for _, o := range opts {
 		o(s)
 	}
@@ -245,9 +262,7 @@ func New(st *store.Store, gw *gateway.Gateway, maint MaintenanceState, tok *Toke
 	s.handle(mux, "PUT /api/v1/forward-mode", s.protect(RoleInstaller, s.handlePutForwardMode))
 	s.handle(mux, "GET /api/v1/audit", s.protect(RoleReadOnly, s.handleAudit))
 	s.handle(mux, "GET /api/v1/messages", s.protect(RoleExpert, s.handleMessages))
-	s.handle(mux, "GET /api/v1/maintenance", s.protect(RoleReadOnly, s.handleMaintenanceGet))
-	s.handle(mux, "POST /api/v1/maintenance", s.protect(RoleInstaller, s.handleMaintenanceOpen))
-	s.handle(mux, "DELETE /api/v1/maintenance", s.protect(RoleInstaller, s.handleMaintenanceClose))
+	s.registerWindowRoutes(mux)
 	s.handle(mux, "GET /api/v1/config", s.protectDashboard(s.handleConfig))
 	s.handle(mux, "GET /api/v1/config/tokens", s.protect(RoleInstaller, s.handleTokenList))
 	s.handle(mux, "POST /api/v1/config/tokens", s.protect(RoleInstaller, s.handleTokenCreate))
@@ -399,6 +414,19 @@ func handleSpec(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(apispec.OpenAPI)
 }
 
+// registerWindowRoutes registers the two window control planes: the
+// maintenance window (unfettered pass-through) and the synthetic-ACK
+// recon window (echoes dropped writes toward the cloud). Both are
+// read-only to look at, installer-gated to open and close.
+func (s *Server) registerWindowRoutes(mux *http.ServeMux) {
+	s.handle(mux, "GET /api/v1/maintenance", s.protect(RoleReadOnly, s.handleMaintenanceGet))
+	s.handle(mux, "POST /api/v1/maintenance", s.protect(RoleInstaller, s.handleMaintenanceOpen))
+	s.handle(mux, "DELETE /api/v1/maintenance", s.protect(RoleInstaller, s.handleMaintenanceClose))
+	s.handle(mux, "GET /api/v1/synthetic-ack", s.protect(RoleReadOnly, s.handleSynAckGet))
+	s.handle(mux, "POST /api/v1/synthetic-ack", s.protect(RoleInstaller, s.handleSynAckOpen))
+	s.handle(mux, "DELETE /api/v1/synthetic-ack", s.protect(RoleInstaller, s.handleSynAckClose))
+}
+
 // handle registers one route and records its pattern.
 func (s *Server) handle(mux *http.ServeMux, pattern string, h http.Handler) {
 	s.routes = append(s.routes, pattern)
@@ -443,6 +471,9 @@ type problem struct {
 	Setting    string     `json:"setting,omitempty"`
 	Remaining  *int       `json:"remaining,omitempty"`
 	NextFreeAt *time.Time `json:"next_free_at,omitempty"`
+	// InverterException: command_failed because the inverter refused a
+	// write — its Modbus exception code.
+	InverterException *int `json:"inverter_exception,omitempty"`
 }
 
 // fieldError is one 400 detail (the spec's errors[] entries).

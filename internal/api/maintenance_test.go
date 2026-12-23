@@ -11,6 +11,14 @@ import (
 // MaintenanceRequest.duration).
 const durationField = "duration"
 
+// captureField is the request-body key for asking a window to record its
+// traffic; the audit kind of a capture download is a separate vocabulary.
+const captureField = "capture"
+
+// windowDuration is a maintenance window length comfortably inside the
+// per-call cap, for tests that open one without caring about its end.
+const windowDuration = "30m"
+
 // maintenanceBody mirrors the spec's MaintenanceState schema.
 type maintenanceBody struct {
 	Active         bool       `json:"active"`
@@ -19,6 +27,7 @@ type maintenanceBody struct {
 	RemainingS     int64      `json:"remaining_s"`
 	Rearms         int        `json:"rearms"`
 	OverriddenFrom *string    `json:"overridden_from"`
+	Capturing      bool       `json:"capturing"`
 }
 
 // TestMaintenanceInactive: the window starts closed — active false, the

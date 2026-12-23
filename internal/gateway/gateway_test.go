@@ -197,12 +197,18 @@ func TestValidateScheduleSoCBounds(t *testing.T) {
 	clk := &vclock{now: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 	gw, _ := newTestGW(t, clk)
 	for _, field := range []Param{SlotParam(1, SlotMaxSoc), SlotParam(1, SlotMinSoc), SlotParam(1, SlotFdSoc)} {
+		// slot 1 is enabled: the installer's 10..100 (schema dump
+		// 2026-11-16), except min SoC on grid: 0..100, the inverter
+		// judges the rest (owner, 2026-12-16)
+		low := ErrOutOfRange
+		if field == SlotParam(1, SlotMinSoc) {
+			low = nil
+		}
 		for _, tc := range []struct {
 			val int
 			err error
 		}{
-			// slot 1 is enabled: the installer's 10..100 (schema dump 2026-11-16)
-			{-1, ErrOutOfRange}, {9, ErrOutOfRange}, {10, nil}, {50, nil}, {100, nil}, {101, ErrOutOfRange},
+			{-1, ErrOutOfRange}, {0, low}, {9, low}, {10, nil}, {50, nil}, {100, nil}, {101, ErrOutOfRange},
 		} {
 			c := baseSchedule()
 			c.Params[field] = tc.val

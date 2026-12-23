@@ -80,7 +80,7 @@ publish:
 	deploy/publish.sh "$(VERSION)" "$(REPO)" "$(DIST)"
 
 # One command per release (deploy/ship.sh): preflight (clean main not
-# behind origin, writer token, changelog check, go test), tag, publish.
+# behind origin, writer token, changelog check, go test, Greptile review), tag, publish.
 prerelease:
 	REPO="$(REPO)" DIST="$(DIST)" BUMP="$(BUMP)" deploy/ship.sh pre
 

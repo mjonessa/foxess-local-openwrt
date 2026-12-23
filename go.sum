@@ -16,6 +16,8 @@ github.com/ncruces/go-strftime v0.1.9 h1:bY0MQC28UADQmHmaF5dgpLmImcShSi2kHU9XLdh
 github.com/ncruces/go-strftime v0.1.9/go.mod h1:Fwc5htZGVVkseilnfgOVb9mKy6w1naJmn9CehxcKcls=
 github.com/nicois/prox v0.0.0-20261113075658-359e3da207e2 h1:OjTUDQkAbuFxYtlkNo404Vm4/RSnUE4KdEKuqXRGVEc=
 github.com/nicois/prox v0.0.0-20261113075658-359e3da207e2/go.mod h1:+8XISPztD9UoZWE400EjQcPYgC2ZehGbb2VNTBGL5h0=
+github.com/nicois/prox v0.1.0 h1:Z07gNCuOY/1m4Sx/yGFmZl66RN1ZFlF+tkVqTneOh4Q=
+github.com/nicois/prox v0.1.0/go.mod h1:+8XISPztD9UoZWE400EjQcPYgC2ZehGbb2VNTBGL5h0=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=

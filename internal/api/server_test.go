@@ -19,9 +19,11 @@ import (
 	"foxesslocal/internal/device"
 	"foxesslocal/internal/forward"
 	"foxesslocal/internal/frame"
+	"foxesslocal/internal/framesvc"
 	"foxesslocal/internal/gateway"
 	"foxesslocal/internal/policy"
 	"foxesslocal/internal/store"
+	"foxesslocal/internal/wincap"
 )
 
 // testBase is the fixed clock anchor (C-004: no wall-clock in tests).
@@ -48,6 +50,9 @@ const (
 	jsonFieldWorkMode = "work_mode"
 	testTime1101      = "11:01"
 	testTime1359      = "13:59"
+	tm0600            = "06:00"
+	tm0800            = "08:00"
+	tm1800            = "18:00"
 	pathConfigTokens  = "/api/v1/config/tokens" //nolint:gosec // G101: a URL path, not a credential.
 	pathForwardMode   = "/api/v1/forward-mode"
 	pathMaintenance   = "/api/v1/maintenance"
@@ -59,11 +64,15 @@ const (
 	dirC2S = "c2s"
 )
 
-// vclock is the injected virtual clock.
-type vclock struct{ now time.Time }
+// vclock is the injected virtual clock (safe for concurrent use: the
+// request goroutines read it while a test moves it).
+type vclock struct {
+	mu  sync.Mutex
+	now time.Time
+}
 
-func (c *vclock) get() time.Time          { return c.now }
-func (c *vclock) advance(d time.Duration) { c.now = c.now.Add(d) }
+func (c *vclock) get() time.Time          { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
+func (c *vclock) advance(d time.Duration) { c.mu.Lock(); defer c.mu.Unlock(); c.now = c.now.Add(d) }
 
 // ---------- the scripted inverter ----------
 
@@ -83,6 +92,9 @@ type fakeInverter struct {
 	// corruptFn06 makes the next fn06 echo report a different value — a
 	// device read-back mismatch.
 	corruptFn06 bool
+	// refuse: a write starting at this register is answered with this
+	// Modbus exception code (refuseWrite).
+	refuse map[int]byte
 }
 
 // defaultRegisters is the device's current state: the live capture's
@@ -128,7 +140,11 @@ func (f *fakeInverter) echo(fr frame.Frame) []byte {
 	if corrupt {
 		f.corruptFn06 = false
 	}
+	code, refused := f.refuse[mb.Addr]
 	f.mu.Unlock()
+	if refused && (mb.Fn == 0x06 || mb.Fn == 0x10) {
+		return []byte{0x01, mb.Fn | 0x80, code}
+	}
 	switch mb.Fn {
 	case 0x03, 0x04:
 		p := make([]byte, 3+2*mb.Count)
@@ -213,6 +229,70 @@ type fakeMaintenance struct {
 	base    string
 }
 
+// fakeSynAck is the synthetic-ack seam's test double (production wires
+// *framesvc.Service). It enforces the same duration cap as the service,
+// so the handler's error mapping is exercised here too.
+type fakeSynAck struct {
+	mu        sync.Mutex
+	clk       *vclock
+	opened    bool
+	openedAt  time.Time
+	expiresAt time.Time
+}
+
+func newFakeSynAck(c *vclock) *fakeSynAck { return &fakeSynAck{clk: c} }
+
+func (f *fakeSynAck) Open(d time.Duration, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// Faithful to the service: over the cap is ErrSynAckTooLong, a
+	// non-positive duration is a plain error (the handler must reject it
+	// itself — mapping it here would mask a 500 in production).
+	if d > 15*time.Minute {
+		return framesvc.ErrSynAckTooLong
+	}
+	if d <= 0 {
+		return errors.New("framesvc: synthetic-ack duration must be positive")
+	}
+	f.opened = true
+	f.openedAt = f.clk.get()
+	f.expiresAt = f.openedAt.Add(d)
+	return nil
+}
+
+func (f *fakeSynAck) Close(_ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.activeLocked() {
+		return framesvc.ErrSynAckNotActive
+	}
+	f.opened = false
+	return nil
+}
+
+func (f *fakeSynAck) Active() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.activeLocked()
+}
+
+// activeLocked mirrors the service: the window ends at its deadline.
+func (f *fakeSynAck) activeLocked() bool {
+	return f.opened && f.clk.get().Before(f.expiresAt)
+}
+
+func (f *fakeSynAck) OpenedAt() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.openedAt
+}
+
+func (f *fakeSynAck) ExpiresAt() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.expiresAt
+}
+
 func newFakeMaintenance() *fakeMaintenance {
 	return &fakeMaintenance{base: "telemetry_only"}
 }
@@ -278,6 +358,7 @@ type harness struct {
 	gw  *gateway.Gateway
 	inv *fakeInverter
 	mnt *fakeMaintenance
+	syn *fakeSynAck
 	tok *TokenStore
 	fwd *forward.State
 	bus *Bus
@@ -285,7 +366,8 @@ type harness struct {
 	srv *Server // the constructed server (h.h is its handler)
 	h   http.Handler
 
-	tokens map[Role]string // role → plaintext
+	tokens map[Role]string  // role → plaintext
+	cap    *wincap.Capturer // non-nil only in the capture harness
 }
 
 func newHarness(t *testing.T) *harness {
@@ -298,6 +380,19 @@ func newHarness(t *testing.T) *harness {
 func newGatedHarness(t *testing.T) *harness {
 	t.Helper()
 	return newHarnessWith(t, true)
+}
+
+// newHarnessCap is a harness with a real capturer in a temp dir, for
+// the window/capture lifecycle tests.
+func newHarnessCap(t *testing.T) *harness {
+	t.Helper()
+	h := newHarnessWith(t, false)
+	capt := wincap.New(filepath.Join(t.TempDir(), "captures"), 64<<20, h.clk.get, "test")
+	h.cap = capt
+	h.srv = New(h.st, h.gw, h.mnt, h.tok, h.fwd, h.bus, h.clk.get,
+		WithSynAck(h.syn), WithCaptures(capt))
+	h.h = h.srv
+	return h
 }
 
 func newHarnessWith(t *testing.T, gated bool) *harness {
@@ -327,6 +422,7 @@ func newHarnessWith(t *testing.T, gated bool) *harness {
 	h := &harness{
 		st: st, gw: gw, inv: inv, tok: tok, clk: clk,
 		mnt:    newFakeMaintenance(),
+		syn:    newFakeSynAck(clk),
 		fwd:    forward.New(st, clk.get, policy.ModeTelemetryOnly),
 		bus:    NewBus(),
 		tokens: map[Role]string{},
@@ -341,7 +437,7 @@ func newHarnessWith(t *testing.T, gated bool) *harness {
 	// New's dev defaults carry PublicReadOnly: true (the config default,
 	// spec §5.5) — tests that exercise the 401 auth path flip the field
 	// off on h.srv.
-	h.srv = New(st, gw, h.mnt, tok, h.fwd, h.bus, clk.get)
+	h.srv = New(st, gw, h.mnt, tok, h.fwd, h.bus, clk.get, WithSynAck(h.syn))
 	h.h = h.srv
 	return h
 }
@@ -394,10 +490,11 @@ type problemBody struct {
 		Field   string `json:"field"`
 		Message string `json:"message"`
 	} `json:"errors"`
-	Applied    string     `json:"applied"`
-	Setting    string     `json:"setting"`
-	Remaining  *int       `json:"remaining"`
-	NextFreeAt *time.Time `json:"next_free_at"`
+	Applied           string     `json:"applied"`
+	Setting           string     `json:"setting"`
+	Remaining         *int       `json:"remaining"`
+	NextFreeAt        *time.Time `json:"next_free_at"`
+	InverterException *int       `json:"inverter_exception"`
 }
 
 // wantStatus asserts the response's status code.
@@ -549,4 +646,15 @@ func TestInternalErrorIsGeneric(t *testing.T) {
 	if rr.Code != http.StatusInternalServerError || strings.Contains(rr.Body.String(), "/var/lib") {
 		t.Fatalf("%d %s", rr.Code, rr.Body.String())
 	}
+}
+
+// refuseWrite makes the inverter answer every write starting at addr
+// with Modbus exception code.
+func (f *fakeInverter) refuseWrite(addr int, code byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.refuse == nil {
+		f.refuse = map[int]byte{}
+	}
+	f.refuse[addr] = code
 }

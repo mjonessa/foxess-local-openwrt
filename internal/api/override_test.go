@@ -14,6 +14,7 @@ import (
 // Window times and the standard token's name, as the tests use them.
 const (
 	tm1102 = "11:02"
+	tm1159 = "11:59"
 	tm1200 = "12:00"
 	tm1230 = "12:30"
 	tm1358 = "13:58"

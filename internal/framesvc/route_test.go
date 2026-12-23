@@ -69,6 +69,25 @@ func TestRouteWriteEcho(t *testing.T) {
 	require.Equal(t, askerLocal, tr.route(echo, routeT0))
 }
 
+// TestRouteReadException: the inverter's refusal of a read is a
+// three-byte exception PDU (unit, fn|0x80, code) on the read reply's
+// lead, correlated by the echoed tail alone - an exception carries no
+// address, so the shape fallback must not claim it for another request
+// of the same function.
+func TestRouteReadException(t *testing.T) {
+	var tr requests
+	tail := [3]byte{0x1a, 0x4f, 0x2e}
+	tr.add(reqFrame(tail, readPDU(0x03, 48000, 10)), askerLocal, routeT0)
+	exception := respFrame(tail, []byte{0x01, 0x03 | exceptionBit, 0x02})
+	require.Equal(t, askerLocal, tr.route(exception, routeT0))
+
+	// A refused read whose tail was not echoed stays unclaimed: the
+	// shape fallback excludes exceptions, or another pending read of
+	// the same function would take it.
+	tr.add(reqFrame([3]byte{9, 9, 9}, readPDU(0x03, 31000, 10)), askerCloud, routeT0)
+	require.Equal(t, askerNone, tr.route(respFrame([3]byte{7, 7, 7}, []byte{0x01, 0x03 | exceptionBit, 0x02}), routeT0))
+}
+
 // TestRouteExpiry: an unanswered request is forgotten after
 // requestTimeout, so a late or unsolicited frame cannot match it.
 func TestRouteExpiry(t *testing.T) {
