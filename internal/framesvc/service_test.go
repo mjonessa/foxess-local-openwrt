@@ -647,6 +647,17 @@ func schedWriteAck(t *testing.T, addr, cnt int) []byte {
 	return mkFrame(t, startC2S, dev91, fnData, p)
 }
 
+// schedWriteException builds one inverter-originated Modbus exception
+// reply to a write: a three-byte PDU (01 <fn|0x80> <code>) on the write
+// reply's lead (0x92) echoing the session tail — no frame class claims
+// it (profile §5).
+func schedWriteException(t *testing.T, code byte) []byte {
+	t.Helper()
+	p := []byte{0x01, 0x10 | 0x80, code}
+	dev := [4]byte{0x92, devS2CWrite[1], devS2CWrite[2], devS2CWrite[3]}
+	return mkFrame(t, startC2S, dev, fnData, p)
+}
+
 // s2cFn03 builds the expected injected fn03 read request (the session's
 // device tail + envelope fn; the service rewrites the gateway's
 // placeholder on injection).
@@ -783,6 +794,101 @@ func TestSchedulePushPaced(t *testing.T) {
 	requireAuditClasses(t, inj, 13)
 }
 
+// TestSchedulePushRefusedOnWire (Greptile, 2026-12-16): the inverter's
+// refusal reaches the gateway through the feed path, not a direct Ack:
+// a three-byte exception PDU (01 90 03) on the write reply's lead (0x92)
+// matches no frame class, so the answer gate must admit it, the echoed
+// tail correlates it to the pending write, and the command fails with
+// the refused block and the earlier write's count. Nothing else goes
+// out, and the refusal — an answer to our own request — never reaches
+// the cloud.
+func TestSchedulePushRefusedOnWire(t *testing.T) {
+	r := newRig(t, fullPosture())
+	var err error
+	synctest.Test(t, func(t *testing.T) {
+		upRelayEnd, upCloudEnd := chanpipePair(t)
+		fl := r.startFlow(t, cloudPort, upRelayEnd, upCloudEnd)
+		_, err = fl.client.Write(keepaliveFrame(t))
+		require.NoError(t, err)
+		r.rec.waitOpens(t, 1)
+
+		// Session opener pins the identity (device tail + envelope fn).
+		_, err = upCloudEnd.Write(mbreadS2C(t))
+		require.NoError(t, err)
+		require.Equal(t, mbreadS2C(t), readExact(t, fl.client, modbusFrameBytes))
+
+		time.Sleep(3 * time.Second)
+
+		bases := schedBases()
+		require.Len(t, bases, 13)
+
+		ids := make(chan string, 1)
+		serrs := make(chan error, 1)
+		go func() {
+			id, serr := r.gw.Submit(context.Background(), gateway.Command{
+				Kind:   gateway.KindSchedule,
+				Params: map[gateway.Param]int{gateway.ParamEnabled: 1},
+				Origin: testOrigin,
+			})
+			ids <- id
+			serrs <- serr
+		}()
+
+		reqs := schedReadReqs(t)
+		require.Len(t, reqs, 13)
+		require.Equal(t, reqs[0], readExact(t, fl.client, len(reqs[0])))
+		require.NoError(t, <-serrs)
+		id := <-ids
+
+		vals48010, vals48090 := schedTestVals()
+		answerReadsPaced(t, fl.client, reqs, vals48010, vals48090)
+
+		// The first write (48000, the mode block) lands; the second
+		// (48010, the table carrying min SoC 5) is refused.
+		mode := make([]uint16, 10)
+		mode[0] = 1
+		want0 := s2cFn10(t, 48000, 10, mode)
+		require.Equal(t, want0, readExact(t, fl.client, len(want0)), "write 0")
+		_, err = fl.client.Write(schedWriteAck(t, 48000, 10))
+		require.NoError(t, err)
+
+		type waitOut struct {
+			res gateway.Result
+			err error
+		}
+		outs := make(chan waitOut, 1)
+		go func() {
+			res, werr := r.gw.Wait(context.Background(), id)
+			outs <- waitOut{res, werr}
+		}()
+
+		want1 := s2cFn10(t, 48010, 80, unusedTable(vals48010, true))
+		require.Equal(t, want1, readExact(t, fl.client, len(want1)), "write 1")
+		_, err = fl.client.Write(schedWriteException(t, 0x03))
+		require.NoError(t, err)
+
+		var out waitOut
+		spinUntil(t, func() bool {
+			select {
+			case out = <-outs:
+				return true
+			default:
+				return false
+			}
+		})
+		require.NoError(t, out.err)
+		res := out.res
+		require.Equal(t, gateway.StatusFailed, res.Status)
+		require.NotNil(t, res.Refused)
+		require.Equal(t, &gateway.Refusal{Addr: 48010, Count: 80, Code: 3, Applied: 1}, res.Refused)
+
+		// every answer was to our requests, the refusal included: none
+		// reaches the cloud.
+		r.endFlow(t, fl, upCloudEnd, keepaliveBytes)
+	})
+	require.NoError(t, err)
+}
+
 // answerReadsPaced plays the inverter through a schedule push's paced
 // read phase (the first request already read): each answer, then the
 // next request (48010 and 48090 answer with the given values, the rest
@@ -804,6 +910,19 @@ func answerReadsPaced(t *testing.T, client net.Conn, reqs [][]byte, vals48010, v
 		_, err := client.Write(resp)
 		require.NoError(t, err)
 	}
+}
+
+// schedTestVals is the inverter's current state for a schedule push
+// test: recognizable preserved values in the 48010 table and the 48090
+// mirror, the rest zero, except curWM3 (48010 r23) = 1 — the work mode
+// the cloud leaves on group 3.
+func schedTestVals() (v48010, v48090 []uint16) {
+	v48010 = make([]uint16, 80)
+	v48010[8], v48010[9], v48010[48] = 0x1111, 0x2222, 0x3333
+	v48010[23] = 1
+	v48090 = make([]uint16, 80)
+	v48090[0], v48090[1], v48090[3], v48090[7] = 0x4444, 0x5555, 0x7777, 0x6666
+	return v48010, v48090
 }
 
 // schedBases is the schedule-push block set: 48000/48010 (the 10-register

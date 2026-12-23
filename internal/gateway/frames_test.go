@@ -336,6 +336,88 @@ func pushedFrames(t *testing.T, gw *Gateway, c Command, cur []RegisterValue) map
 	return writeBlocks(t, rawsOf(t, frs[13:]))
 }
 
+// seedGroupParam appends group 1's parameter block to a current set the
+// way the inverter holds it: import imp, export none, PV on.
+func seedGroupParam(cur []RegisterValue, imp uint32) []RegisterValue {
+	vars := make([]uint16, groupParamRegs)
+	//nolint:gosec // G115: the seeds fit a word.
+	vars[groupImportHi], vars[groupImportLo] = uint16(imp>>wordShift), uint16(imp)
+	vars[groupExportHi], vars[groupExportLo] = 1, 34464 // 100000 = none
+	vars[6] = 20000                                     // PV on
+	for i, v := range vars {
+		cur = append(cur, RegisterValue{Addr: regAddr(groupParamBase + i), Value: v})
+	}
+	return cur
+}
+
+// TestScheduleImportLimitBlockWrite: a window's import limit sits at
+// r1:r2 (U32, high word first) of the group parameter block and is
+// read-modify-written like the export limit at r3:r4; every other
+// register of the block is preserved from the read.
+func TestScheduleImportLimitBlockWrite(t *testing.T) {
+	clk := &vclock{now: fixedNow()}
+	gw, _ := newTestGW(t, clk)
+	c := baseSchedule()
+	c.Params[SlotParam(1, SlotImportLimit)] = 25000
+	frs, err := gw.BuildFrames(c, seedGroupParam(currentSet(), 35000), defaultEnvFn)
+	if err != nil {
+		t.Fatalf("BuildFrames: %v", err)
+	}
+	writes := writeBlocks(t, rawsOf(t, frs[len(scheduleReads(c)):]))
+	b, ok := writes[groupParamBase]
+	if !ok {
+		t.Fatalf("no write block at %d", groupParamBase)
+	}
+	if b[groupImportHi] != 0 || b[groupImportLo] != 25000 {
+		t.Errorf("r1:r2 = %d:%d, want 0:25000", b[groupImportHi], b[groupImportLo])
+	}
+	if b[groupExportHi] != 1 || b[groupExportLo] != 34464 || b[6] != 20000 {
+		t.Errorf("block not preserved from the read: %+v", b)
+	}
+	found := false
+	for _, r := range scheduleReads(c) {
+		if r.addr == groupParamBase && r.cnt == groupParamRegs {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("scheduleReads misses the group parameter block")
+	}
+}
+
+// TestScheduleImportLimitBlockGates: without a limit param the block is
+// neither read nor written; already holding the value, it is read but
+// not written.
+func TestScheduleImportLimitBlockGates(t *testing.T) {
+	clk := &vclock{now: fixedNow()}
+	gw, _ := newTestGW(t, clk)
+	cur := seedGroupParam(currentSet(), 35000)
+
+	c2 := baseSchedule()
+	for _, r := range scheduleReads(c2) {
+		if r.addr == groupParamBase {
+			t.Errorf("scheduleReads reads %d without a limit param", groupParamBase)
+		}
+	}
+	frs2, err := gw.BuildFrames(c2, cur, defaultEnvFn)
+	if err != nil {
+		t.Fatalf("BuildFrames: %v", err)
+	}
+	if w2 := writeBlocks(t, rawsOf(t, frs2[len(scheduleReads(c2)):])); w2[groupParamBase] != nil {
+		t.Errorf("write at %d without a limit param", groupParamBase)
+	}
+
+	c3 := baseSchedule()
+	c3.Params[SlotParam(1, SlotImportLimit)] = 35000
+	frs3, err := gw.BuildFrames(c3, cur, defaultEnvFn)
+	if err != nil {
+		t.Fatalf("BuildFrames: %v", err)
+	}
+	if w3 := writeBlocks(t, rawsOf(t, frs3[len(scheduleReads(c3)):])); w3[groupParamBase] != nil {
+		t.Errorf("write at %d though the block already holds 35000", groupParamBase)
+	}
+}
+
 func TestScheduleDeltaSignature(t *testing.T) {
 	clk := &vclock{now: fixedNow()}
 	gw, _ := newTestGW(t, clk)
@@ -575,6 +657,113 @@ func TestDeviceLeadByFunction(t *testing.T) {
 		}
 		if crc := frame.CRC16(f.Raw[2 : 9+len(c.pdu)]); binary.LittleEndian.Uint16(f.Raw[9+len(c.pdu):]) != crc {
 			t.Errorf("%s: CRC not over the lead", name)
+		}
+	}
+}
+
+// TestScheduleAfterActionAndPVWords: the +8 word follows the command
+// when the param is present and is preserved from the read when absent;
+// the group parameter block's r6 carries the from-PV power the same way.
+func TestScheduleAfterActionAndPVWords(t *testing.T) {
+	clk := &vclock{now: fixedNow()}
+	gw, _ := newTestGW(t, clk)
+	cur := currentSet()
+	// deliberate deviations from the capture: slot 1's held +8 becomes 1,
+	// so the command's 3 cannot be confused with preservation, and slot
+	// 2's becomes 1, so the preserve loop compares 1 against 1 and a
+	// zeroing regression fails.
+	forceHeld8(cur, 0, 1)
+	forceHeld8(cur, 1, 1)
+	cur = seedGroupParam(cur, 35000) // group-1 r6 stays at the captured 20000
+
+	afterActionWord(t, gw, cur)
+	pvChargeWord(t, gw, cur)
+	scheduleExtrasRejectBadValues(t, gw, cur)
+}
+
+// forceHeld8 overwrites group k's (0-based) held +8 word in a current
+// set — the fixture's deliberate deviation, so the held value differs
+// from both the command's after-action and from zero.
+func forceHeld8(cur []RegisterValue, k int, v uint16) {
+	a := regAddr(regSlotTable + slotRegs*k + slotUndoc8)
+	for i := range cur {
+		if cur[i].Addr == a {
+			cur[i].Value = v
+		}
+	}
+}
+
+// afterActionWord checks the 48010 row's +8 word: the command's
+// after-action when present, the read's value preserved otherwise.
+func afterActionWord(t *testing.T, gw *Gateway, cur []RegisterValue) {
+	t.Helper()
+	c := baseSchedule()
+	c.Params[SlotParam(1, SlotAfterAction)] = 3
+	frs, err := gw.BuildFrames(c, cur, defaultEnvFn)
+	if err != nil {
+		t.Fatalf("BuildFrames: %v", err)
+	}
+	writes := writeBlocks(t, rawsOf(t, frs[len(scheduleReads(c)):]))
+	table, ok := writes[regSlotTable]
+	if !ok {
+		t.Fatal("no write block at 48010")
+	}
+	if table[slotUndoc8] != 3 {
+		t.Errorf("slot-1 +8 = %d, want 3", table[slotUndoc8])
+	}
+	held := blockVals(cur, regSlotTable, blockSlotCnt)
+	for k := 1; k < slotCount; k++ {
+		if got, want := table[slotRegs*k+slotUndoc8], held[slotRegs*k+slotUndoc8]; got != want {
+			t.Errorf("slot %d +8 = %d, want the preserved %d", k+1, got, want)
+		}
+	}
+}
+
+// pvChargeWord checks the group parameter block's r6: the command's
+// from-PV power when present, every other register preserved from the
+// read; a PV param also pulls the block into the read phase.
+func pvChargeWord(t *testing.T, gw *Gateway, cur []RegisterValue) {
+	t.Helper()
+	c2 := baseSchedule()
+	c2.Params[SlotParam(1, SlotPVCharge)] = 0
+	frs2, err := gw.BuildFrames(c2, cur, defaultEnvFn)
+	if err != nil {
+		t.Fatalf("BuildFrames: %v", err)
+	}
+	found := false
+	for _, r := range scheduleReads(c2) {
+		if r.addr == groupParamBase && r.cnt == groupParamRegs {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("scheduleReads misses the group parameter block for a PV param")
+	}
+	writes2 := writeBlocks(t, rawsOf(t, frs2[len(scheduleReads(c2)):]))
+	b, ok := writes2[groupParamBase]
+	if !ok {
+		t.Fatal("no write block at 57000")
+	}
+	if b[groupPVWord] != 0 {
+		t.Errorf("r6 = %d, want 0", b[groupPVWord])
+	}
+	if b[groupImportHi] != 0 || b[groupImportLo] != 35000 {
+		t.Errorf("block not preserved from the read: %+v", b)
+	}
+}
+
+// scheduleExtrasRejectBadValues checks the optional words' validation:
+// only 1/3 after cut-off and only 0/20000 from-PV reach the wire (C-003).
+func scheduleExtrasRejectBadValues(t *testing.T, gw *Gateway, cur []RegisterValue) {
+	t.Helper()
+	for _, bad := range []struct {
+		f SlotField
+		v int
+	}{{SlotAfterAction, 2}, {SlotPVCharge, 1}} {
+		c := baseSchedule()
+		c.Params[SlotParam(1, bad.f)] = bad.v
+		if _, err := gw.BuildFrames(c, cur, defaultEnvFn); err == nil {
+			t.Errorf("%s = %d accepted", bad.f, bad.v)
 		}
 	}
 }

@@ -135,6 +135,32 @@ func TestBundleDeidentified(t *testing.T) {
 	}
 }
 
+// postureMode is the forward mode the posture fixtures state.
+const postureMode = "telemetry_only"
+
+// The manifest states the effective posture: a reporter's bundle must say
+// whether the identity hint could speak at all, or dormancy stays invisible.
+func TestBundleManifestPosture(t *testing.T) {
+	var buf bytes.Buffer
+	in := fixture()
+	in.ForwardMode = postureMode
+	in.IdentityHint = true
+	if _, err := Build(&buf, in); err != nil {
+		t.Fatal(err)
+	}
+	files := untar(t, buf.Bytes())
+	var m struct {
+		ForwardMode  string `json:"forward_mode"`
+		IdentityHint bool   `json:"identity_hint"`
+	}
+	if err := json.Unmarshal(files["manifest.json"], &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.ForwardMode != postureMode || !m.IdentityHint {
+		t.Fatalf("manifest posture: %+v", m)
+	}
+}
+
 // TestScanFailsClosed: an identifier left anywhere — ASCII or hex — aborts.
 func TestScanFailsClosed(t *testing.T) {
 	ids := []string{invSN}
@@ -179,7 +205,7 @@ func TestBundleReport(t *testing.T) {
 	in := fixture()
 	in.Report = &Report{
 		Description: "Readings stop after an hour. Inverter " + invSN + ".",
-		Facts:       map[string]any{"forward_mode": "telemetry_only"},
+		Facts:       map[string]any{"forward_mode": postureMode},
 	}
 	in.Events = []store.AuditEvent{
 		{TS: in.Now.Add(-10 * time.Minute), Kind: "ack-error", Detail: "1794820938317-1: echo with no in-flight command"},
@@ -209,7 +235,7 @@ func TestBundleReport(t *testing.T) {
 	if strings.Contains(string(raw), invSN) || !strings.Contains(rep.Description, "Readings stop") {
 		t.Fatalf("description: %q", rep.Description)
 	}
-	if rep.Facts["forward_mode"] != "telemetry_only" || len(rep.Events) != 2 {
+	if rep.Facts["forward_mode"] != postureMode || len(rep.Events) != 2 {
 		t.Fatalf("report: %+v", rep)
 	}
 	if rep.Events[0].BeforeS != 600 || strings.Contains(rep.Events[0].Detail, "1794820938317") {

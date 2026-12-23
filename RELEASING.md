@@ -44,6 +44,18 @@ only accept binaries signed by the key built into them.
    without credentials, and a private repository answers 404 (no update
    is ever offered).
 
+5. **The Greptile review gate** (`make prerelease` / `make final` run
+   it in preflight): the `greptile` CLI installed (`npm install -g
+   greptile`, Node 22+), signed in (`greptile login`), this repo
+   connected to the Greptile org, and `jq` on the release machine. Any
+   finding blocks the release (`GREPTILE_SKIP=1` ships anyway); an
+   unreachable Greptile — missing CLI, no login, no network — warns and
+   lets the release continue. A completed verdict is cached for that
+   exact range and commit (`.cache/greptile-review.json`): preflight
+   replays it instead of spending credits on the same diff again;
+   `GREPTILE_FORCE=1` re-reviews, and an operational failure is never
+   cached.
+
 ## Each release
 
 **The short path** — one command per release, each stopping once for
@@ -58,7 +70,10 @@ Both (`deploy/ship.sh`) run a preflight before anything is tagged: a
 clean `main` that is not behind GitHub's, a writer token
 (`GH_FOXESS_LOCAL`, then `GH_TOKEN`/`GITHUB_TOKEN`), `changelog check
 -tags` and `go test ./...` (`SKIP_TESTS=1` skips the tests; CI runs
-them on the tag). Then they tag (step 1) and run `make publish` (steps
+them on the tag), and a Greptile review of everything since the last
+final tag blocks on any finding (`GREPTILE_SKIP=1` skips it; Greptile
+being unreachable warns and continues — see Prerequisites). Then they
+tag (step 1) and run `make publish` (steps
 2–5): run `make sign VERSION=…` as the key's account once it prints
 **ready to sign** (right after building `dist/`, while CI still builds
 the draft) or, at the latest, when it prints **TIME TO SIGN** after CI;

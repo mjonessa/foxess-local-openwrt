@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/BurntSushi/toml v1.4.0
-	github.com/nicois/prox v0.0.0-20261113075658-359e3da207e2
+	github.com/nicois/prox v0.1.0
 	github.com/stretchr/testify v1.9.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/image v0.48.0

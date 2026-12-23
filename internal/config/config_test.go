@@ -73,6 +73,24 @@ func TestLoadRejectsNegativeChunkBytes(t *testing.T) {
 	require.ErrorContains(t, err, "chunk_bytes_hours")
 }
 
+func TestLoadTLSIdentityHintDefault(t *testing.T) {
+	// No [tls] table: the identity hint defaults on — the captured cloud
+	// identity is public material, and local sessions present it.
+	cfg, err := config.Load(writeCfg(t, t.TempDir(), sample))
+	require.NoError(t, err)
+	assert.True(t, cfg.TLS.IdentityHint)
+
+	// Explicit off wins.
+	body := strings.Replace(sample, `path = "/data/foxess-local.db"`,
+		`path = "/data/foxess-local.db"
+
+[tls]
+identity_hint = false`, 1)
+	cfg, err = config.Load(writeCfg(t, t.TempDir(), body))
+	require.NoError(t, err)
+	assert.False(t, cfg.TLS.IdentityHint)
+}
+
 func TestLoadAccessDefault(t *testing.T) {
 	// No [access] table: public read-only defaults on (spec §5.5).
 	cfg, err := config.Load(writeCfg(t, t.TempDir(), sample))

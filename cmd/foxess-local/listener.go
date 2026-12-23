@@ -31,11 +31,19 @@ var runListener = func(h *handle) func(context.Context) error { return h.prox.Ru
 // superviseListener runs the inverter listener (prox.Run) under the
 // DEF-009 policy: EADDRINUSE is retried every listenerRetryEvery until
 // listenerBindWait has passed (tested at their real values on synctest
-// virtual time). It returns nil on a clean stop (ctx
-// cancelled) and an error the caller must treat as fatal otherwise.
-func superviseListener(ctx context.Context, run func(context.Context) error) error {
+// virtual time). Every failed bind is audited through the optional audit
+// sinks: a TIME_WAIT stall after a restart must show in a report, not
+// only in the journal. It returns nil on a clean stop (ctx cancelled)
+// and an error the caller must treat as fatal otherwise.
+func superviseListener(ctx context.Context, run func(context.Context) error, audit ...func(string)) error {
 	const bindWait, retryEvery = listenerBindWait, listenerRetryEvery
+	note := func(detail string) {
+		for _, a := range audit {
+			a(detail)
+		}
+	}
 	deadline := time.Now().Add(bindWait)
+	attempt := 0
 	for {
 		err := run(ctx)
 		if ctx.Err() != nil {
@@ -47,8 +55,11 @@ func superviseListener(ctx context.Context, run func(context.Context) error) err
 		case !errors.Is(err, syscall.EADDRINUSE):
 			return fmt.Errorf("inverter listener: %w", err)
 		case !time.Now().Before(deadline):
+			note(fmt.Sprintf("inverter bind: port still in use after %s — giving up", bindWait))
 			return fmt.Errorf("inverter listener: port still in use after %s: %w", bindWait, err)
 		}
+		attempt++
+		note(fmt.Sprintf("inverter bind: port in use (attempt %d), retry in %s", attempt, retryEvery))
 		slog.Warn("inverter listener: port in use (previous session draining) — retrying",
 			"retry_in", retryEvery, "gives_up_in", time.Until(deadline).Round(time.Second))
 		select {

@@ -11,8 +11,11 @@
 #
 # Preflight, before anything is tagged: a clean main that is not behind
 # origin/main, a writer token, CHANGELOG.md passes `changelog check
-# -tags`, and `go test ./...` passes (SKIP_TESTS=1 skips it: CI runs
-# the tests on the tag anyway). A final also needs the newest rc of its
+# -tags`, `go test ./...` passes (SKIP_TESTS=1 skips it: CI runs the
+# tests on the tag anyway), and a Greptile review of everything since
+# the last final tag blocks on findings (GREPTILE_SKIP=1 skips it; an
+# unreachable Greptile — no CLI, no login, no network — warns and
+# continues). A final also needs the newest rc of its
 # version to have been cut from HEAD — it ships exactly what that rc
 # tested (NO_RC=1 overrides it). BUMP=minor|major raises the version
 # (deploy/tag.sh). REPO, DIST, POLL and CI_TIMEOUT pass through to
@@ -88,6 +91,17 @@ if [ "$mode" = final ] && [ "${NO_RC:-}" != 1 ]; then
 	[ "$(gh release view "$rc" --repo "$REPO" --json isDraft --jq .isDraft 2>/dev/null)" = false ] ||
 		die "$rc is not published on GitHub: finish it first (make publish VERSION=$rc)"
 	echo "    $next ships $rc's commit"
+fi
+
+# Greptile gates the release on its review of everything since the
+# last final tag (deploy/greptile-review.sh): findings block it.
+if [ "${GREPTILE_SKIP:-}" != 1 ]; then
+	if [ -n "$last" ]; then
+		deploy/greptile-review.sh "$last" ||
+			die "Greptile found issues in ${last}..HEAD: fix them, or release anyway with GREPTILE_SKIP=1"
+	else
+		echo "==> Greptile: no previous final tag — nothing to review yet"
+	fi
 fi
 
 # ---- tag ----

@@ -44,6 +44,10 @@ const (
 	fnWrite06   = 0x06
 	fnWrite10   = 0x10
 	byteShiftHi = 8
+	// exceptionPDULen / exceptionBit: a Modbus exception reply is
+	// unit, fn|0x80, code — three bytes, no address.
+	exceptionPDULen = 3
+	exceptionBit    = 0x80
 )
 
 // pendingRequest is one request awaiting its answer.
@@ -85,7 +89,9 @@ func (r *requests) route(f frame.Frame, now time.Time) asker {
 			break
 		}
 	}
-	if pick < 0 {
+	// An exception PDU carries no address: it correlates by the echoed
+	// tail alone, never by shape fallback (Greptile, 2026-12-16).
+	if pick < 0 && !isExceptionPayload(f.Payload) {
 		for i := range r.q {
 			if r.q[i].shape(f.Payload) {
 				pick = i
@@ -112,10 +118,19 @@ func (r *requests) expire(now time.Time) {
 	r.q = keep
 }
 
+// isExceptionPayload reports whether p is a Modbus exception PDU: unit,
+// fn|0x80, code — three bytes, no address. No frame class claims one
+// (a write reply's lead 0x92 is past cfg91's 0x91; mbecho wants six
+// bytes), so the answer gate admits them explicitly.
+func isExceptionPayload(p []byte) bool {
+	return len(p) == exceptionPDULen && p[1]&exceptionBit != 0
+}
+
 // answerShape returns the test for a request's answer: a read of n
 // registers is answered by unit, fn, 2n, then 2n data bytes; a write by
 // its six-byte echo (fn06: the request PDU itself; fn10: unit, fn,
-// address, count). nil: not a request this app tracks.
+// address, count); either by its refusal — unit, fn|0x80, code. nil:
+// not a request this app tracks.
 func answerShape(req []byte) func([]byte) bool {
 	if len(req) < echoPDULen {
 		return nil
@@ -124,12 +139,12 @@ func answerShape(req []byte) func([]byte) bool {
 	switch fn {
 	case fnRead03, fnRead04:
 		n := int(req[pduCountHi])<<byteShiftHi | int(req[pduCountLo])
-		return func(p []byte) bool {
+		return orRefusal(func(p []byte) bool {
 			return len(p) == pduHead+2*n && p[0] == req[0] && p[pduFn] == fn && int(p[2]) == 2*n
-		}
+		}, req, fn)
 	case fnWrite06, fnWrite10:
 		echo := append([]byte(nil), req[:echoPDULen]...)
-		return func(p []byte) bool {
+		return orRefusal(func(p []byte) bool {
 			if len(p) != echoPDULen {
 				return false
 			}
@@ -139,7 +154,19 @@ func answerShape(req []byte) func([]byte) bool {
 				}
 			}
 			return true
-		}
+		}, req, fn)
 	}
 	return nil
+}
+
+// orRefusal matches p against normal's answer, or the inverter's
+// refusal of the same request: unit, fn|0x80, code — three bytes, no
+// address.
+func orRefusal(normal func([]byte) bool, req []byte, fn byte) func([]byte) bool {
+	return func(p []byte) bool {
+		if len(p) == exceptionPDULen && p[0] == req[0] && p[1] == fn|exceptionBit {
+			return true
+		}
+		return normal(p)
+	}
 }

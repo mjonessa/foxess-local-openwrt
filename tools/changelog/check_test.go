@@ -55,6 +55,21 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+// TestCheckWidth: entry lines stay within the file's wrap; a line whose
+// only excess is one unbreakable token longer than the limit is left alone.
+func TestCheckWidth(t *testing.T) {
+	wide := strings.Replace(sample, "- key IDs read as minisign prints them",
+		"- key IDs read as minisign prints them and the entry keeps going well past the wrap", 1)
+	if err := check(wide, nil); err == nil || !strings.Contains(err.Error(), "reflow") {
+		t.Errorf("an over-wide entry line: %v", err)
+	}
+	long := "- see https://example.com/" + strings.Repeat("path/", 12) + " for the details of it"
+	url := strings.Replace(sample, "## [Unreleased]", "## [Unreleased]\n\n### Added\n"+long, 1)
+	if err := check(url, nil); err != nil {
+		t.Errorf("an unbreakable token: %v", err)
+	}
+}
+
 // TestCheckTags: with the git tags, every final tag has a section and
 // every section but the newest has a tag (the release commit is made
 // before its tag); prerelease tags need no section.

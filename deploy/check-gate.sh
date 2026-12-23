@@ -134,6 +134,14 @@ while IFS= read -r line; do
         fi
         alert "off-allowlist inverter flow: $line"
         ;;
+    67)
+        # DHCP to this machine (gate.nft accepts it: a router is also the
+        # inverter's DHCP server); a broadcast renewal reaches it too
+        if [[ "$dst" == "$GATEWAY_IP" || "$dst" == 255.255.255.255 ]]; then
+            continue
+        fi
+        alert "off-allowlist inverter flow: $line"
+        ;;
     *)
         alert "off-allowlist inverter flow: $line"
         ;;

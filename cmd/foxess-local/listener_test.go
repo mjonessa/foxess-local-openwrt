@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -35,9 +36,12 @@ func TestSuperviseListenerWaitsForPort(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		attempts := 0
+		var mu sync.Mutex
+		var audit []string
 		done := make(chan error, 1)
 		go func() {
-			done <- superviseListener(ctx, bindBusyUntil(time.Now(), 30*time.Second, &attempts))
+			done <- superviseListener(ctx, bindBusyUntil(time.Now(), 30*time.Second, &attempts),
+				func(detail string) { mu.Lock(); audit = append(audit, detail); mu.Unlock() })
 		}()
 		time.Sleep(119 * time.Second)
 		synctest.Wait()
@@ -47,6 +51,16 @@ func TestSuperviseListenerWaitsForPort(t *testing.T) {
 		default:
 		}
 		require.Greater(t, attempts, 1, "the busy port was retried")
+		// Every failed bind is audited: a TIME_WAIT stall after a restart
+		// must show in a report, not only in the journal.
+		mu.Lock()
+		n, first := len(audit), ""
+		if n > 0 {
+			first = audit[0]
+		}
+		mu.Unlock()
+		require.Equal(t, attempts-1, n, "one audit row per failed bind (the serving call has none)")
+		require.Contains(t, first, "attempt 1")
 		cancel()
 		require.NoError(t, <-done, "a cancelled serving listener is a clean stop")
 	})
@@ -59,9 +73,21 @@ func TestSuperviseListenerFatalAfterWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		attempts := 0
-		err := superviseListener(t.Context(), bindBusyUntil(start, time.Hour, &attempts))
+		var mu sync.Mutex
+		var audit []string
+		err := superviseListener(t.Context(), bindBusyUntil(start, time.Hour, &attempts),
+			func(detail string) { mu.Lock(); audit = append(audit, detail); mu.Unlock() })
 		require.ErrorIs(t, err, syscall.EADDRINUSE)
 		require.ErrorContains(t, err, "still in use after 2m0s")
+		mu.Lock()
+		rows := len(audit)
+		last := ""
+		if rows > 0 {
+			last = audit[rows-1]
+		}
+		mu.Unlock()
+		require.Equal(t, attempts, rows, "one row per failed bind: retries plus the give-up row")
+		require.Contains(t, last, "giving up")
 		elapsed := time.Since(start)
 		require.GreaterOrEqual(t, elapsed, listenerBindWait)
 		require.Less(t, elapsed, listenerBindWait+listenerRetryEvery+time.Second)

@@ -597,9 +597,18 @@ func pushDiff(addr int, p []byte, cnt int) {
 
 // printSlotTable renders the eight time groups of a ×80 block per the
 // official Time Period Table (FoxESS Modbus spec V1.02 Table 3-11: per group
-// en, start, end, workmode, maxsoc:minsoc, fdsoc, fdpwr, res, res, res) and
-// flags any non-zero value in the reserved tail registers.
+// en, start, end, workmode, maxsoc:minsoc, fdsoc, fdpwr, res, res, res),
+// names the +8 register captures decoded (the action after a force window's
+// cut-off SoC, profile §5), tolerates +9's observed constant, and flags
+// any other non-zero value in the reserved tail registers.
 func printSlotTable(addr int, p []byte, cnt int) {
+	fmt.Printf("       %s\n", slotTable(addr, p, cnt))
+}
+
+// slotTable builds the SLOTS[...] summary: the eight group rows (an enabled
+// group's +8 is named after-cutoff) plus the reserved-tail surprises. Split
+// from printSlotTable so the naming rules are testable without a terminal.
+func slotTable(addr int, p []byte, cnt int) string {
 	r := func(i int) int { return u16BE(p, 7+2*i) }
 	hhmm := func(i int) string { return fmt.Sprintf("%02d:%02d", r(i)>>8, r(i)&0xFF) }
 	wm := map[int]string{1: "SU", 2: "FE", 3: "BC", 4: "PS", 5: "ST", 6: "FC", 7: "FD"}
@@ -614,15 +623,43 @@ func printSlotTable(addr int, p []byte, cnt int) {
 		if !ok {
 			m = fmt.Sprintf("wm%d?", r(b+3))
 		}
-		parts = append(parts, fmt.Sprintf("s%d %s %s-%s %d:%d fd=%d%%/%dW", k+1, m, hhmm(b+1), hhmm(b+2), r(b+4)>>8, r(b+4)&0xFF, r(b+5), r(b+6)))
+		row := fmt.Sprintf("s%d %s %s-%s %d:%d fd=%d%%/%dW", k+1, m, hhmm(b+1), hhmm(b+2), r(b+4)>>8, r(b+4)&0xFF, r(b+5), r(b+6))
+		if v := r(b + 8); v != 0 {
+			row += " " + afterCutoff(v)
+		}
+		parts = append(parts, row)
 	}
 	var extra strings.Builder
 	for i := range cnt {
-		if i%10 >= 7 && r(i) != 0 {
-			extra.WriteString(fmt.Sprintf(" r%d=%d(0x%04X)", i, r(i), r(i)))
+		if i%10 < 7 || r(i) == 0 {
+			continue
 		}
+		// +8 holds the decoded after-cutoff action: the group row names it,
+		// only a value we cannot name stays a surprise here
+		if i%10 == 8 && (r(i) == 1 || r(i) == 3) {
+			continue
+		}
+		// +9 carries the observed constant 2 (profile §5, 2026-11-18);
+		// anything else there is a surprise
+		if i%10 == 9 && r(i) == 2 {
+			continue
+		}
+		extra.WriteString(fmt.Sprintf(" r%d=%d(0x%04X)", i, r(i), r(i)))
 	}
-	fmt.Printf("       SLOTS[%d]: %s%s\n", addr, strings.Join(parts, " | "), extra.String())
+	return fmt.Sprintf("SLOTS[%d]: %s%s", addr, strings.Join(parts, " | "), extra.String())
+}
+
+// afterCutoff names the +8 register captures decoded (profile §5: the
+// action after a force window's cut-off SoC; observed 2026-11-18).
+func afterCutoff(v int) string {
+	switch v {
+	case 1:
+		return "ac=standby"
+	case 3:
+		return "ac=self-use"
+	default:
+		return fmt.Sprintf("ac=?%d", v)
+	}
 }
 
 // printS2C renders one downlink frame. tag is a timestamp prefix like

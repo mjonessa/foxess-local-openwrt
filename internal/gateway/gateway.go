@@ -221,8 +221,10 @@ func (g *Gateway) HasFlow() bool {
 // Submit validates the command (errors never reach the wire) and either
 // starts it on the active flow or queues it: no flow → queued with TTL; a
 // command already in flight → ErrInFlight, except behind a poll read,
-// where an operator command queues (it starts when the read completes).
-// A poll (OriginPoll) never queues: no flow → ErrNoFlow, anything in
+// where an operator command queues (it starts when the read completes) —
+// a clock value is refused like any other clash instead: it is only
+// worth sending now, so its sender re-aims and retries rather than land
+// it late. A poll (OriginPoll) never queues: no flow → ErrNoFlow, anything in
 // flight → ErrInFlight. It returns the command id.
 func (g *Gateway) Submit(ctx context.Context, c Command) (string, error) {
 	if err := g.admit(ctx, c); err != nil {
@@ -254,7 +256,7 @@ func (g *Gateway) Submit(ctx context.Context, c Command) (string, error) {
 		return id, nil
 	}
 	if g.rt != nil {
-		if g.rt.cmd.Origin == OriginPoll {
+		if g.rt.cmd.Origin == OriginPoll && c.Kind != KindClock {
 			g.queued = append(g.queued, rt)
 			return id, nil
 		}
@@ -418,6 +420,7 @@ func (rt *rtCommand) pending() PendingCommand {
 // slot is one decoded schedule group (10 registers on the wire).
 type slot struct {
 	en, start, end, wm, maxsoc, minsoc, fdsoc, fdpwr int
+	afteraction                                      int // -1 = absent: preserve the read
 }
 
 // hhmmMax is the largest valid packed HHMM (23:59).
@@ -438,6 +441,10 @@ func parseSlots(c Command) []slot {
 		s.minsoc = g(SlotMinSoc)
 		s.fdsoc = g(SlotFdSoc)
 		s.fdpwr = g(SlotFdPwr)
+		s.afteraction = -1
+		if v, ok := c.Params[SlotParam(k+1, SlotAfterAction)]; ok {
+			s.afteraction = v
+		}
 	}
 	return slots
 }
@@ -445,18 +452,22 @@ func parseSlots(c Command) []slot {
 // hhmmMin converts packed HHMM to minutes.
 func hhmmMin(v int) int { return v>>8*60 + v&0xFF }
 
-// enabledSlotBounds applies the installer's ranges to an enabled slot
-// (disabled slots keep the looser wire bounds: the inverter holds values
-// there that a round-trip must be able to write back).
+// enabledSlotBounds applies the installer's ranges to an enabled slot,
+// all but min SoC on grid (disabled slots keep the looser wire bounds:
+// the inverter holds values there that a round-trip must be able to
+// write back).
 func enabledSlotBounds(pfx string, s slot) error {
 	for _, f := range []struct {
 		name string
 		v    int
-	}{{"maxsoc", s.maxsoc}, {"minsoc", s.minsoc}, {"fdsoc", s.fdsoc}} {
+	}{{"maxsoc", s.maxsoc}, {"fdsoc", s.fdsoc}} {
 		if err := rangeInt(pfx+f.name, f.v, slotSocMin, socMax); err != nil {
 			return err
 		}
 	}
+	// min SoC on grid: the wire's 0..100 only (validateSlot) — the
+	// inverter judges a value below the schema's 10, and a refusal is
+	// reported (Result.Refused; owner, 2026-12-16)
 	return rangeInt(pfx+"fdpwr", s.fdpwr, 0, slotFdPwrMax)
 }
 
@@ -485,8 +496,43 @@ func scheduleParamKeys() map[Param]bool {
 			keys[SlotParam(k+1, f)] = true
 		}
 		keys[SlotParam(k+1, SlotExportLimit)] = true
+		keys[SlotParam(k+1, SlotImportLimit)] = true
+		keys[SlotParam(k+1, SlotAfterAction)] = true
+		keys[SlotParam(k+1, SlotPVCharge)] = true
 	}
 	return keys
+}
+
+// validateLimitParams checks each window limit param's range (C-003).
+func validateLimitParams(c Command) error {
+	for k := range slotCount {
+		if v, ok := c.Params[SlotParam(k+1, SlotExportLimit)]; ok {
+			if err := rangeInt(fmt.Sprintf("%d_export", k+1), v, 0, groupLimitMax); err != nil {
+				return err
+			}
+		}
+		if v, ok := c.Params[SlotParam(k+1, SlotImportLimit)]; ok {
+			if err := rangeInt(fmt.Sprintf("%d_import", k+1), v, 0, groupLimitMax); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// validateScheduleExtras checks the optional after-action and from-PV
+// words (C-003): the wire distinguishes only 1 and 3 after cut-off,
+// and only 0 / 20000 for from-PV power.
+func validateScheduleExtras(c Command) error {
+	for k := range slotCount {
+		if v, ok := c.Params[SlotParam(k+1, SlotAfterAction)]; ok && v != 1 && v != 3 {
+			return fmt.Errorf("%w: %d_afteraction = %d, want 1 or 3", ErrOutOfRange, k+1, v)
+		}
+		if v, ok := c.Params[SlotParam(k+1, SlotPVCharge)]; ok && v != 0 && v != 20000 {
+			return fmt.Errorf("%w: %d_pv = %d, want 0 or 20000", ErrOutOfRange, k+1, v)
+		}
+	}
+	return nil
 }
 
 // validate checks a command against the register map's ranges (C-003):
@@ -580,12 +626,11 @@ func validateSchedule(c Command) error {
 	if err := rangeInt("enabled", c.Params[ParamEnabled], 0, 1); err != nil {
 		return err
 	}
-	for k := range slotCount {
-		if v, ok := c.Params[SlotParam(k+1, SlotExportLimit)]; ok {
-			if err := rangeInt(fmt.Sprintf("%d_export", k+1), v, 0, groupLimitMax); err != nil {
-				return err
-			}
-		}
+	if err := validateLimitParams(c); err != nil {
+		return err
+	}
+	if err := validateScheduleExtras(c); err != nil {
+		return err
 	}
 	slots := parseSlots(c)
 	var wins []window

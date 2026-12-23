@@ -32,6 +32,10 @@ type rtCommand struct {
 	// unchanged: acked without a write (the inverter already held the
 	// values — WithSkipUnchanged)
 	unchanged bool
+	// written: write frames the inverter acknowledged; refused: the
+	// write it answered with a Modbus exception (Result.Refused)
+	written int
+	refused *Refusal
 	// counted: the write phase is on the budget (once per command, not
 	// per paced frame)
 	counted bool
@@ -88,7 +92,16 @@ func (g *Gateway) ackEchoLocked(rt *rtCommand, echo frame.Frame) error {
 		return fmt.Errorf("%w: payload %x does not start with unit 0x01", ErrEchoMismatch, p)
 	}
 	if p[1]&exceptionBit != 0 && len(p) >= 3 {
-		return fmt.Errorf("%w %d (fn %#02x)", ErrModbusException, p[2], p[1]&^exceptionBit)
+		code := int(p[2])
+		if len(rt.writes) == 0 {
+			// the read phase: the probe's "register not supported"
+			return fmt.Errorf("%w %d (%s; fn %#02x)", ErrModbusException, code, exceptionName(code), p[1]&^exceptionBit)
+		}
+		// the write phase paces: the write in flight is the one refused
+		w := rt.writes[0]
+		rt.refused = &Refusal{Addr: w.addr, Count: max(w.cnt, 1), Code: code, Applied: rt.written}
+		return fmt.Errorf("%w %d (%s): the inverter refused the write to %d ×%d; %s",
+			ErrModbusException, code, exceptionName(code), w.addr, rt.refused.Count, earlierWrites(rt.written))
 	}
 	switch p[1] {
 	case fnRead, fnInputRead:
@@ -120,6 +133,7 @@ func (g *Gateway) ackWriteAckLocked(rt *rtCommand, p []byte) error {
 		return fmt.Errorf("%w: fn%#04x ack @%d field %#04x matches no pending write",
 			ErrEchoMismatch, fn, addr, field)
 	}
+	rt.written++
 	rt.lastActivity = g.clock()
 	// the write phase paces on the device's echoes: the next write goes
 	// out only once this one is confirmed
@@ -267,5 +281,50 @@ func (g *Gateway) finishWritesLocked(rt *rtCommand) {
 		rt.status = StatusAcked
 		close(rt.done)
 		g.fireLocked(rt)
+	}
+}
+
+// Refusal is a write the inverter answered with a Modbus exception: the
+// block (its start register and count), the exception code, and how many
+// of the command's earlier write frames it had acknowledged — a paced
+// write phase (a schedule push: 48000, then 48010, …) may have partly
+// landed.
+type Refusal struct {
+	Addr, Count int
+	Code        int
+	Applied     int
+}
+
+// exceptionName names a Modbus exception code (Modbus application
+// protocol v1.1b3, §7).
+func exceptionName(code int) string {
+	switch code {
+	case 1:
+		return "illegal function"
+	case 2:
+		return "illegal data address"
+	case 3:
+		return "illegal data value"
+	case 4:
+		return "server device failure"
+	case 5:
+		return "acknowledge"
+	case 6:
+		return "server device busy"
+	default:
+		return "unknown exception"
+	}
+}
+
+// earlierWrites says how many of the command's writes landed before the
+// refused one.
+func earlierWrites(n int) string {
+	switch n {
+	case 0:
+		return "nothing was written"
+	case 1:
+		return "1 earlier write of this command was applied"
+	default:
+		return fmt.Sprintf("%d earlier writes of this command were applied", n)
 	}
 }

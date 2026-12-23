@@ -36,11 +36,11 @@ repos:
         pass_filenames: false
         files: ^deploy/
 
-      # CHANGELOG.md: structure, semver headings and dates, and each
-      # version exactly the bump its entries call for (tools/changelog
-      # check; make tag relies on it)
+      # CHANGELOG.md: structure, line width, semver headings and dates,
+      # and each version exactly the bump its entries call for
+      # (tools/changelog check; make tag relies on it)
       - id: changelog
-        name: changelog (semver and bump rules)
+        name: changelog (format, width and bump rules)
         entry: go run ./tools/changelog check
         language: system
         pass_filenames: false

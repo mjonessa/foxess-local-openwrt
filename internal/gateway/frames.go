@@ -14,7 +14,7 @@ const (
 	socMax   = 100 // SoC percent fields
 	// Enabled scheduler groups: the installer schema's ranges
 	// (k121__segmented_time_mode, dump 2026-11-16).
-	slotSocMin   = 10    // max SoC / min SoC on grid / fd SoC
+	slotSocMin   = 10    // max SoC / fd SoC (min SoC on grid: 0, the inverter judges)
 	slotFdPwrMax = 10500 // fd power W
 	slotWMMax    = 7     // spec Table 3-11 work-mode enum (1 SelfUse .. 7 ForceDischarge)
 	// wmVPPDischarge is the force discharge Amber writes through the
@@ -29,12 +29,16 @@ const (
 	regMeterComp = 41029 // 0xA045: meter compensation int16 W
 
 	// Group parameter blocks (profile §5): group k's at 57000 + 50·(k−1);
-	// r3:r4 the window's export limit, U32 W, high word first.
+	// r1:r2 the window's import limit and r3:r4 its export limit, U32 W,
+	// high word first; r6 its from-PV power.
 	groupParamBase   = 57000
 	groupParamStride = 50
 	groupParamRegs   = 50
+	groupImportHi    = 1
+	groupImportLo    = 2
 	groupExportHi    = 3
 	groupExportLo    = 4
+	groupPVWord      = 6      // r6: from-PV power, 20000 on / 0 off
 	groupLimitMax    = 100000 // the cloud's "no limit"
 
 	regModeEn     = 48000 // 0xBB80 ×10: r0 = mode-scheduler master flag
@@ -202,7 +206,9 @@ type (
 
 // scheduleReads is the read phase of the config read-modify-write push
 // (profile §5: 48000×10, 48010×80, the eleven mirror ×80 blocks, then
-// the parameter block of each group whose export limit c sets — the
+// the parameter block of each group whose import/export limit or
+// from-PV power is
+// set — the
 // 53400/53100/41007 blocks the cloud also reads are never
 // schedule-written, so they are not read here).
 func scheduleReads(c Command) []readReq {
@@ -211,7 +217,10 @@ func scheduleReads(c Command) []readReq {
 		out = append(out, readReq{b, blockSlotCnt})
 	}
 	for k := range slotCount {
-		if _, ok := c.Params[SlotParam(k+1, SlotExportLimit)]; ok {
+		_, hasExport := c.Params[SlotParam(k+1, SlotExportLimit)]
+		_, hasImport := c.Params[SlotParam(k+1, SlotImportLimit)]
+		_, hasPV := c.Params[SlotParam(k+1, SlotPVCharge)]
+		if hasExport || hasImport || hasPV {
 			out = append(out, readReq{groupParamAddr(k), groupParamRegs})
 		}
 	}
@@ -286,7 +295,8 @@ func limitFrames(c Command, envFn byte) ([]frame.Frame, []writeReq, error) {
 
 // scheduleWriteFrames builds the read-modify-write push (profile §5):
 // 48000×10 (r0 = enabled, rest 0), 48010×80 (slots 1–8 per the ×10 layout,
-// +7 = 0, +8/+9 preserved from the read), and the eleven mirror blocks with
+// +7 = 0, +8 from the command's after-action when present else preserved,
+// +9 preserved from the read), and the eleven mirror blocks with
 // the mirrored fields (+4/+5/+6) updated to match and everything else
 // preserved from the read. The r28 latch (48090/48170, group-3 +8) is set to
 // 1 when the slot-3 work mode changes and never reverts — replicating an
@@ -319,7 +329,8 @@ func scheduleWriteFrames(c Command, current []RegisterValue, envFn byte) ([]fram
 	mode[0] = uint16(c.Params[ParamEnabled])
 	push(regModeEn, mode)
 
-	// 48010×80: slots 1–8 per the ×10 layout; +7 = 0; +8/+9 from the read
+	// 48010×80: slots 1–8 per the ×10 layout; +7 = 0; +8 from the
+	// after-action param or the read; +9 from the read
 	push(regSlotTable, slotTableBlock(slots, cur))
 
 	// mirror blocks: +4/+5/+6 mirrored, everything else preserved from the read
@@ -332,13 +343,14 @@ func scheduleWriteFrames(c Command, current []RegisterValue, envFn byte) ([]fram
 		push(base, mb)
 	}
 
-	// parameter blocks: the export limit set, everything else as read
+	// parameter blocks: the import/export limits set, everything else
+	// as read
 	for k := range slots {
-		v, ok := c.Params[SlotParam(k+1, SlotExportLimit)]
-		if !ok {
+		patches := slotLimitPatches(c, k)
+		if len(patches) == 0 {
 			continue
 		}
-		pb, err := exportBlock(k, v, cur)
+		pb, err := groupLimitBlock(k, patches, cur)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -349,10 +361,37 @@ func scheduleWriteFrames(c Command, current []RegisterValue, envFn byte) ([]fram
 	return frs, wrs, nil
 }
 
-// exportBlock builds group k+1's parameter block write with export limit
-// v at r3:r4 and every other register as read (r49 too: the inverter
-// keeps it — profile §5). nil when the block already holds v.
-func exportBlock(k, v int, cur map[uint16]uint16) ([]uint16, error) {
+// slotLimitPatches collects group k+1's window-limit and from-PV power
+// params, in wire order (r1:r2, then r3:r4, then r6).
+func slotLimitPatches(c Command, k int) []limitPatch {
+	var patches []limitPatch
+	if v, ok := c.Params[SlotParam(k+1, SlotImportLimit)]; ok {
+		patches = append(patches, limitPatch{v: v, hi: groupImportHi, lo: groupImportLo, word: -1})
+	}
+	if v, ok := c.Params[SlotParam(k+1, SlotExportLimit)]; ok {
+		patches = append(patches, limitPatch{v: v, hi: groupExportHi, lo: groupExportLo, word: -1})
+	}
+	if v, ok := c.Params[SlotParam(k+1, SlotPVCharge)]; ok {
+		patches = append(patches, limitPatch{v: v, word: groupPVWord})
+	}
+	return patches
+}
+
+// limitPatch is one write into a group's parameter block: value v at the
+// word pair hi:lo (a U32 window limit), or — when word >= 0 — the single
+// word at index word.
+type limitPatch struct {
+	v    int
+	hi   int // word index of the U32 high word
+	lo   int // word index of the U32 low word
+	word int // >= 0: single-word write at this index instead of a pair
+}
+
+// groupLimitBlock builds group k+1's parameter block write with the patched
+// limits and every other register as read (r49 too: the inverter keeps
+// it — profile §5). nil when the block already holds every patched
+// value.
+func groupLimitBlock(k int, patches []limitPatch, cur map[uint16]uint16) ([]uint16, error) {
 	base := groupParamAddr(k)
 	if err := requireBlock(cur, base, groupParamRegs, fmt.Sprintf("%d", base)); err != nil {
 		return nil, err
@@ -361,26 +400,45 @@ func exportBlock(k, v int, cur map[uint16]uint16) ([]uint16, error) {
 	for i := range block {
 		block[i] = cur[regAddr(base+i)]
 	}
-	//nolint:gosec // G115: v validated 0..100000, fits a U32.
-	hi, lo := uint16(v>>wordShift), uint16(v)
-	if block[groupExportHi] == hi && block[groupExportLo] == lo {
+	changed := false
+	for _, p := range patches {
+		if p.word >= 0 {
+			//nolint:gosec // G115: v validated 0 or 20000.
+			w := uint16(p.v)
+			if block[p.word] == w {
+				continue
+			}
+			block[p.word] = w
+			changed = true
+			continue
+		}
+		//nolint:gosec // G115: v validated 0..100000, fits a U32.
+		hi, lo := uint16(p.v>>wordShift), uint16(p.v)
+		if block[p.hi] == hi && block[p.lo] == lo {
+			continue
+		}
+		block[p.hi], block[p.lo] = hi, lo
+		changed = true
+	}
+	if !changed {
 		return nil, nil
 	}
-	block[groupExportHi], block[groupExportLo] = hi, lo
 	return block, nil
 }
 
 // unusedSlot is how the cloud writes an unused group (the 48010 reads of
 // 2026-11-04 and 2026-11-16, groups 4-8): disabled, 00:00-00:00, work
 // mode 1, max:min SoC 100:10, fd SoC 10, fd power 0.
-var unusedSlot = slot{wm: 1, maxsoc: socMax, minsoc: slotSocMin, fdsoc: slotSocMin}
+var unusedSlot = slot{wm: 1, maxsoc: socMax, minsoc: slotSocMin, fdsoc: slotSocMin, afteraction: -1}
 
 // unusedShape writes a cleared disabled slot (every field zero or absent)
 // in the cloud's unused-group shape instead of all zeros, which are outside
 // the installer ranges. A disabled slot carrying values (a GET /state →
 // PUT round-trip of what the inverter holds) passes through unchanged.
 func unusedShape(s slot) slot {
-	if s == (slot{}) {
+	base := s
+	base.afteraction = 0
+	if base == (slot{}) {
 		return unusedSlot
 	}
 	return s
@@ -412,7 +470,9 @@ func requireBlock(cur map[uint16]uint16, base, cnt int, name string) error {
 }
 
 // slotTableBlock builds the 48010×80 write: command fields per the ×10
-// layout, +7 = 0, +8/+9 preserved from the read (presence pre-checked).
+// layout, +7 = 0, +8 from the slot's after-action when present else
+// preserved from the read, +9 preserved from the read (presence
+// pre-checked).
 func slotTableBlock(slots []slot, cur map[uint16]uint16) []uint16 {
 	table := make([]uint16, blockSlotCnt)
 	for k := range slots {
@@ -433,9 +493,13 @@ func slotTableBlock(slots []slot, cur map[uint16]uint16) []uint16 {
 		//nolint:gosec // G115: validated 0..30000.
 		table[off+slotFdPwr] = uint16(s.fdpwr)
 		table[off+slotReserved] = 0
-		for _, o := range []int{slotUndoc8, slotUndoc9} {
-			table[off+o] = cur[regAddr(regSlotTable+off+o)] // presence checked
+		if s.afteraction >= 0 {
+			//nolint:gosec // G115: validated 1 or 3.
+			table[off+slotUndoc8] = uint16(s.afteraction)
+		} else {
+			table[off+slotUndoc8] = cur[regAddr(regSlotTable+off+slotUndoc8)] // presence checked
 		}
+		table[off+slotUndoc9] = cur[regAddr(regSlotTable+off+slotUndoc9)] // presence checked
 	}
 	return table
 }

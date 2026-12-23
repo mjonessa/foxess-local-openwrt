@@ -440,9 +440,11 @@ paths:
       description: |
         Full-table replace (read via `GET /state`). Validation: overlapping
         enabled windows -> `400 schedule_overlap`; `end <= start` ->
-        `400 invalid_value`; an enabled group's SoC fields outside 10..100
-        or `fd_pwr_w` outside 0..10500 -> `400 invalid_value` (the
-        installer's ranges). A disabled group's values are not checked: it
+        `400 invalid_value`; an enabled group's max or fd SoC outside
+        10..100, its min SoC on grid outside 0..100, or `fd_pwr_w` outside
+        0..10500 -> `400 invalid_value` (the installer's ranges; below 10
+        the inverter judges min SoC on grid, and a value it refuses is
+        `502 command_failed` with `inverter_exception`). A disabled group's values are not checked: it
         is written the way the cloud writes an unused group (00:00-00:00,
         self-use, max/min SoC 100/10, fd SoC 10, fd power 0), and the
         read-back shows that. The gateway replicates the device's full read-modify-write
@@ -1619,6 +1621,96 @@ paths:
           $ref: '#/components/responses/InsufficientRole'
         '409':
           description: 'The window is not active (`code: maintenance_not_active`)' 
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /synthetic-ack:
+    get:
+      tags: [Maintenance]
+      operationId: getSyntheticAck
+      summary: Synthetic-ACK window state
+      description: |
+        The recon window that echoes dropped telemetry-mode writes to the
+        cloud so a push sequence's later blocks reach the wire for
+        capture. Process-local; nothing flows toward the inverter while it
+        is open, but the cloud is told writes applied that never reached
+        the device — open it only for as long as the capture needs.
+      x-required-role: read-only
+      responses:
+        '200':
+          description: Window state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyntheticAckState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+    post:
+      tags: [Maintenance]
+      operationId: openSyntheticAck
+      summary: Open (or re-arm) the synthetic-ACK window
+      description: |
+        `duration` is required (e.g. "5m"), capped at 15 min per call
+        (over the cap → `400`); an absent body never opens the window.
+        `capture: true` records the window's traffic byte-exact, like a
+        maintenance window's capture. While open, every dropped
+        telemetry-mode Modbus write draws its six-byte echo toward the
+        cloud plus an audit row (`synthetic-ack`); the drop toward the
+        inverter stands either way.
+      x-required-role: installer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                duration:
+                  type: string
+                  description: 'Go duration string, e.g. "5m"; required.'
+                capture:
+                  type: boolean
+                  default: false
+                  description: Record the window's traffic byte-exact (as /captures).
+      responses:
+        '200':
+          description: Window state (opened or re-armed)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyntheticAckState'
+        '400':
+          description: 'Missing/invalid duration or over the 15 min cap — `code: invalid_value`, field `duration`'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+    delete:
+      tags: [Maintenance]
+      operationId: closeSyntheticAck
+      summary: Close the synthetic-ACK window
+      description: Dropped writes draw silence again immediately.
+      x-required-role: installer
+      responses:
+        '200':
+          description: Window state (closed)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyntheticAckState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '409':
+          description: 'The window is not active (`code: synthetic_ack_not_active`)'
           content:
             application/problem+json:
               schema:
@@ -2942,7 +3034,11 @@ components:
           type: integer
           minimum: 0
           maximum: 100
-          description: Min SoC on grid. 10..100 on an enabled group.
+          description: >-
+            Min SoC on grid. Any 0..100 on an enabled group: the inverter
+            judges the value (the installer schema's floor is 10), and a
+            value it refuses fails the save with command_failed and
+            inverter_exception.
         fd_soc_pct:
           type: integer
           minimum: 0
@@ -2969,19 +3065,21 @@ components:
         after_cutoff:
           type: string
           enum: [standby, self-use]
-          readOnly: true
           description: >-
-            GET only, force groups: the action once the group reaches its
-            cut-off SoC (the group's +8 register; 1 standby, 3 self-use).
-            Absent for other groups or an unknown value. PUT /schedule keeps it.
+            Force groups: the action once the group reaches its cut-off
+            SoC (the group's +8 register; 1 standby, 3 self-use). Absent
+            for other groups or an unknown value. PUT /schedule sets it on
+            a force window; absent keeps what the inverter holds.
         import_limit_w:
           type: integer
-          readOnly: true
+          minimum: 0
+          maximum: 100000
           description: >-
-            GET only: the group's grid import limit, W, from its parameter
-            block (57000 + 50·(index−1); all eight are read, groups 6–8 at
+            The group's grid import limit, W, from its parameter block
+            (57000 + 50·(index−1); all eight are read, groups 6–8 at
             addresses extrapolated from groups 1–5). 99999 / 100000
-            is the app's "no limit". Absent until read. PUT /schedule keeps it.
+            is the app's "no limit". Absent until read. PUT /schedule sets
+            it; absent keeps what the inverter holds.
         export_limit_w:
           type: integer
           minimum: 0
@@ -2996,10 +3094,12 @@ components:
             yet confirmed (profile §8).
         pv:
           type: boolean
-          readOnly: true
           description: >-
-            GET only: whether the group charges (force charge) or discharges
-            with solar. Absent until read. PUT /schedule keeps it.
+            Force groups: whether the group charges (force charge) or
+            discharges with solar. Absent until read, or while the held word
+            is outside 0 / 20000 (no boolean value representable). PUT
+            /schedule sets it on a force window; absent keeps what the
+            inverter holds.
     FrameDirection:
       type: string
       enum: [inverter-to-cloud, cloud-to-inverter]
@@ -3047,8 +3147,11 @@ components:
           description: Human-readable operation (e.g. "work-mode feed-in (41000=1)", "upstream Modbus write dropped (mode telemetry_only)").
         confirmed:
           type: string
-          enum: [yes, no, unknown, not-applicable]
-          description: Whether the inverter confirmed (read-back) an allowed write.
+          enum: [yes, no, partial, unknown, not-applicable]
+          description: >-
+            Whether the inverter confirmed (read-back) an allowed write.
+            partial: it refused one of the command's writes after taking
+            earlier ones (a schedule push is several writes).
         operation:
           $ref: '#/components/schemas/AuditOperation'
         policy:
@@ -3167,6 +3270,25 @@ components:
         overridden_from:
           type: [string, 'null']
           description: The forward mode in force while the window is active
+        capturing:
+          type: boolean
+          description: The window's traffic is being recorded (opened with `capture`)
+    SyntheticAckState:
+      type: object
+      description: Synthetic-ACK window state (the null fields are set only while active)
+      required: [active, remaining_s, capturing]
+      properties:
+        active:
+          type: boolean
+        opened_at:
+          type: [string, 'null']
+          format: date-time
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+        remaining_s:
+          type: integer
+          description: Seconds until expiry (0 while inactive)
         capturing:
           type: boolean
           description: The window's traffic is being recorded (opened with `capture`)
@@ -3647,6 +3769,8 @@ components:
             - write_budget
             - insufficient_space
             - maintenance_not_active
+            - synthetic_ack_not_active
+            - synthetic_ack_unavailable
             - notify_not_configured
             - scan_running
             - scan_unavailable
@@ -3703,5 +3827,15 @@ components:
           description: Present on invalid_value.
         applied:
           type: string
-          enum: [yes, no, unknown]
-          description: Present on command_failed — whether the write landed.
+          enum: [yes, no, partial, unknown]
+          description: >-
+            Present on command_failed — whether the write landed. partial:
+            the inverter refused one of the command's writes after taking
+            earlier ones (a schedule push is several writes; the detail
+            says which was refused).
+        inverter_exception:
+          type: integer
+          description: >-
+            Present on command_failed when the inverter refused a write:
+            its Modbus exception code (2 illegal data address, 3 illegal
+            data value, …). The detail names the refused register block.
