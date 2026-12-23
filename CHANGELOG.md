@@ -37,6 +37,10 @@ version; anything else bumps the patch version.
   router that is also the DHCP server, the gate dropped the dongle's
   renewals, its lease expired and it fell off the network.
 
+- The 5-minute gate check no longer reports the inverter's DHCP to this
+  machine as an off-allowlist flow (a false RULE-LOSS that re-applied
+  the gate).
+
 ### Changed
 
 - The gate scripts no longer need GNU grep (`grep -P`), so they run with

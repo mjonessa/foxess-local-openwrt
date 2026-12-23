@@ -218,11 +218,22 @@ cat "$FLOWS"
 		t.Fatal(err)
 	}
 	live := "tcp      6 431995 ESTABLISHED src=192.0.2.10 dst=8.209.116.72 sport=61836 dport=14431 src=8.209.116.72 dst=192.0.2.10 sport=14431 dport=61836 [ASSURED] mark=0 use=1\n"
+	// DHCP to the gateway (a router that is also the DHCP server) is
+	// accepted by gate.nft, so the check must not call it rule loss
+	dhcp := "udp      17 29 src=192.0.2.10 dst=192.0.2.1 sport=68 dport=67 src=192.0.2.1 dst=192.0.2.10 sport=67 dport=68 mark=0 use=1\n"
+	dhcpBcast := "udp      17 29 src=192.0.2.10 dst=255.255.255.255 sport=68 dport=67 [UNREPLIED] src=255.255.255.255 dst=192.0.2.10 sport=67 dport=68 mark=0 use=1\n"
+	dhcpOther := "udp      17 29 src=192.0.2.10 dst=203.0.113.9 sport=68 dport=67 src=203.0.113.9 dst=192.0.2.10 sport=67 dport=68 mark=0 use=1\n"
 	other := "tcp      6 431995 ESTABLISHED src=192.0.2.10 dst=203.0.113.9 sport=40000 dport=443 src=203.0.113.9 dst=192.0.2.10 sport=443 dport=40000 [ASSURED] mark=0 use=1\n"
 	for name, tc := range map[string]struct {
 		flows string
 		ok    bool
-	}{"live 14431 flow": {live, true}, "port 443": {live + other, false}} {
+	}{
+		"live 14431 flow":      {live, true},
+		"port 443":             {live + other, false},
+		"dhcp to this machine": {live + dhcp, true},
+		"dhcp broadcast":       {live + dhcpBcast, true},
+		"dhcp elsewhere":       {live + dhcpOther, false},
+	} {
 		flows := filepath.Join(dir, strings.ReplaceAll(name, " ", "_"))
 		write(t, flows, tc.flows)
 		status := filepath.Join(dir, "status-"+strings.ReplaceAll(name, " ", "_"))
