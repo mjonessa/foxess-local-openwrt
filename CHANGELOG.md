@@ -40,6 +40,8 @@ version; anything else bumps the patch version.
 
 ### Changed
 
+- The dashboard no longer shows a “Battery” heading above
+  the large state-of-charge value.
 - The Help page's download panel is now “Device summary"
   (was “Diagnostics”). The problem-report panel is tinted
   amber and the device-summary panel green, so the two

@@ -2161,7 +2161,6 @@ async function renderDashboard() {
         </div>
       </div>
       <div class="batt">
-        <h3 class="node-label"><span class="sm-key s-batt" aria-hidden="true"></span>${esc(tr("Battery"))}</h3>
         <div id="soc" class="hero">—</div>
         <div id="soc-meter" class="meter" role="meter" aria-label="${esc(tr("state of charge"))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div id="soc-bar" class="meter-fill"></div>
