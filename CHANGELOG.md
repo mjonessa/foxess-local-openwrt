@@ -20,6 +20,8 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+## [v0.11.0] - 2026-12-27
+
 ### Added
 
 - A `gate-not-applied` notice (warning): the gate check found the
