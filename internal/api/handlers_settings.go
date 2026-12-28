@@ -396,12 +396,16 @@ func (s *Server) handleSetup(w http.ResponseWriter, _ *http.Request, tk Token) {
 // setupChecks is the first-run checklist for a state (also in a problem
 // report's facts).
 func (s *Server) setupChecks(st State) []Check {
-	return append([]Check{
+	out := append([]Check{
 		s.checkConnected(st),
 		checkIdentified(st.Identity),
 		checkProfile(st.Identity),
 		s.checkClock(),
 	}, append(s.checkClockKeepingList(), checkCapacity(s.info.capacityWh()))...)
+	if s.hostSetupChecks != nil {
+		out = append(out, s.hostSetupChecks()...)
+	}
+	return out
 }
 
 // handleSetupComplete is POST /setup/complete (installer).
@@ -478,7 +482,7 @@ func checkProfile(id Identity) Check {
 	default:
 		c.Status = checkWarn
 		c.Detail = "not yet verified: live readings are shown (marked tentative); settings stay locked"
-		c.Fix = "Help verify it: System → Help → Download bundle, and share it in a GitHub issue."
+		c.Fix = "Help verify it: System → Help → Download device summary, and share it in a GitHub issue."
 	}
 	return c
 }

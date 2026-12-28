@@ -244,7 +244,7 @@ path = %q
 	require.NoError(t, err)
 	installerBearer := "Bearer " + installerPlain
 
-	h, err := run(cfg, withProx(p), withStoreOpen(
+	h, err := run(cfg, withProx(p), withGateLib(t.TempDir()), withStoreOpen(
 		// Pool headroom: the root-group flusher shares the DB with the
 		// bubble's readers — a bubble GetConn that parks on the pool
 		// creates a database/sql wait channel the flusher could send

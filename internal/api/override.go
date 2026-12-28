@@ -76,9 +76,12 @@ type schedOverride struct {
 
 // ScheduleOverride is the spec's ScheduleOverride (GET/PUT /schedule/override, /state).
 type ScheduleOverride struct {
-	Active         bool       `json:"active"`
-	Mode           string     `json:"mode,omitempty"`
-	Holder         string     `json:"holder,omitempty"`
+	Active bool   `json:"active"`
+	Mode   string `json:"mode,omitempty"`
+	Holder string `json:"holder,omitempty"`
+	// Yours: the caller's token holds it (set per request; false where
+	// there is no caller, such as a problem report).
+	Yours          bool       `json:"yours"`
 	Group          int        `json:"group,omitempty"`
 	Start          string     `json:"start,omitempty"`
 	End            string     `json:"end,omitempty"`
@@ -88,6 +91,14 @@ type ScheduleOverride struct {
 	FdSocPct       int        `json:"fd_soc_pct,omitempty"`
 	FdPwrW         int        `json:"fd_pwr_w,omitempty"`
 	ExportLimitW   *int       `json:"export_limit_w,omitempty"`
+
+	holderID string // the holder's token id, for Yours
+}
+
+// forCaller is v as tk sees it: Yours when tk holds it.
+func (v ScheduleOverride) forCaller(tk Token) ScheduleOverride {
+	v.Yours = v.Active && v.holderID == tk.ID
+	return v
 }
 
 // view is the spec's form of a stored override.
@@ -100,6 +111,7 @@ func (o *schedOverride) view() ScheduleOverride {
 		Active: true, Mode: o.Mode, Holder: o.Holder, Group: o.Group,
 		Start: o.Start, End: o.End, Until: &until, RequestedUntil: &asked, Since: &since,
 		FdSocPct: o.FdSocPct, FdPwrW: o.FdPwrW, ExportLimitW: o.ExportLimitW,
+		holderID: o.HolderID,
 	}
 }
 
@@ -370,13 +382,13 @@ func fieldDetail(p *problem) string {
 }
 
 // handleOverrideGet is GET /schedule/override (spec getScheduleOverride).
-func (s *Server) handleOverrideGet(w http.ResponseWriter, _ *http.Request, _ Token) {
+func (s *Server) handleOverrideGet(w http.ResponseWriter, _ *http.Request, tk Token) {
 	o, err := s.loadOverride()
 	if err != nil {
 		s.internal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, o.view())
+	writeJSON(w, http.StatusOK, o.view().forCaller(tk))
 }
 
 // handleOverridePut is PUT /schedule/override (spec setScheduleOverride): start, renew
@@ -432,7 +444,7 @@ func (s *Server) handleOverridePut(w http.ResponseWriter, r *http.Request, tk To
 		return
 	}
 	s.wakeOverrides()
-	writeJSON(w, http.StatusOK, next.view())
+	writeJSON(w, http.StatusOK, next.view().forCaller(tk))
 }
 
 // applyOverride plans and writes the caller's override (the lock is

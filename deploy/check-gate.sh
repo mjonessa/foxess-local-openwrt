@@ -22,10 +22,19 @@
 #       get dropped never reach conntrack; they surface in the drop log,
 #       reviewed from the journal.)
 #
+# The gate table missing while the boot-time drop (foxess_gate_boot) is
+# still loaded is not rule loss: `up` never ran or failed, and the
+# inverter is blocked — no cloud, but no data for the app either. It
+# logs "foxess-gate: NOT-APPLIED <detail>", re-applies the gate, and is
+# reported as result=not-applied (DEF-012: three power cuts were each
+# reported as "the inverter was unfiltered").
+#
 # Each run leaves its result in $STATUS_DIR/status (default
-# /run/foxess-gate/status, world-readable: ts=<unix>, result=ok|rule-loss,
-# detail=<the first problem>) — the app reads it to notify the owner and
-# for its readiness check (F2).
+# /run/foxess-gate/status, world-readable: ts=<unix>,
+# result=ok|rule-loss|not-applied, detail=<the first problem>,
+# reapply=ok|failed|<empty: not attempted>) — the app reads it to notify
+# the owner and for its readiness check (F2). A failed repair is
+# reapply=failed: the app never reports it as a recovery.
 #
 # Requires: nftables. Optional: the conntrack tool (conntrack /
 # conntrack-tools package) — without it (b) is skipped and only (a)
@@ -62,6 +71,8 @@ GATEWAY_IP="${GATEWAY_IP:-$(ip -4 route get "$INVERTER_IP" 2>/dev/null | sed -n 
 
 fail=0
 first_problem=""
+result=ok
+reapply=""
 STATUS_DIR="${STATUS_DIR:-/run/foxess-gate}"
 
 # write_status leaves this run's result for the app (atomically: a
@@ -69,11 +80,10 @@ STATUS_DIR="${STATUS_DIR:-/run/foxess-gate}"
 # fails the check itself.
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 write_status() {
-    local result=ok tmp
-    [ "$fail" -eq 0 ] || result=rule-loss
+    local tmp
     mkdir -p "$STATUS_DIR" 2>/dev/null && chmod 0755 "$STATUS_DIR" 2>/dev/null || return 0
     tmp="$(mktemp "$STATUS_DIR/.status.XXXXXX" 2>/dev/null)" || return 0
-    if printf 'ts=%s\nresult=%s\ndetail=%s\n' "$(date +%s)" "$result" "${first_problem//$'\n'/ }" >"$tmp" &&
+    if printf 'ts=%s\nresult=%s\ndetail=%s\nreapply=%s\n' "$(date +%s)" "$result" "${first_problem//$'\n'/ }" "$reapply" >"$tmp" &&
         chmod 0644 "$tmp" && mv -f "$tmp" "$STATUS_DIR/status"; then
         return 0
     fi
@@ -81,17 +91,37 @@ write_status() {
 }
 trap write_status EXIT
 
+# reapply_gate MESSAGE: apply the gate; on failure log MESSAGE and
+# record it (one failure in a run makes the run's repair a failure).
+reapply_gate() {
+    if "$APPLY" up; then
+        [ "$reapply" = failed ] || reapply=ok
+    else
+        logger -p daemon.err -t foxess-gate "$1"
+        reapply=failed
+    fi
+}
+
 alert() {
     logger -p daemon.alert -t foxess-gate "RULE-LOSS: $*"
     fail=1
+    result=rule-loss
     [ -n "$first_problem" ] || first_problem="$*"
-    if ! "$APPLY" up; then
-        logger -p daemon.err -t foxess-gate "RULE-LOSS: re-apply failed: $*"
-    fi
+    reapply_gate "RULE-LOSS: re-apply failed: $*"
+
 }
 
 # (a) ruleset live
 if ! nft list table "ip $TABLE" >/dev/null 2>&1; then
+    if nft list table ip foxess_gate_boot >/dev/null 2>&1; then
+        # blocked, not unfiltered: the gate never replaced the boot drop
+        first_problem="the gate was not applied: the boot-time drop is still in place (the inverter is blocked; no data reaches the app)"
+        result=not-applied
+        fail=1
+        logger -p daemon.err -t foxess-gate "NOT-APPLIED: $first_problem"
+        reapply_gate "NOT-APPLIED: re-apply failed"
+        exit 1
+    fi
     alert "table ip ${TABLE} missing"
     exit 1 # the rest is uncheckable until the re-apply lands
 fi

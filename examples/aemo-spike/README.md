@@ -46,15 +46,19 @@ Why a lease:
   spike costs about 3 writes an hour. Lease ends are rounded to 5
   minutes, and a renewal that asks for the same end is not written.
 - **One holder at a time.** An override held by another token (another
-  sidecar, or HA) is left alone: `409 override_held`. You end any
+  sidecar, or HA) is left alone: `409 override_held`. foxess-local tells
+  the sidecar which override is its own (`yours`), whatever its token is
+  named. You end any
   override from "Running now" in the web UI (expert or installer).
 
 ## Setting it up
 
 1. **Create a token for the sidecar.** In the web UI go to System →
-   Access, and create a `standard` token named `aemo-spike`. The name
-   matters: the sidecar recognises its own override by the holder's name
-   (`-name`). It is also the origin shown on its notices.
+   Access, and create a `standard` token, for example named
+   `aemo-spike`. The name is the origin shown on its notices. With a
+   foxess-local older than 0.11, the sidecar recognises its own override
+   by the holder's name: name the token as `-name` says (default
+   `aemo-spike`).
 2. **Build it** (Go 1.27, no dependencies):
    ```sh
    CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -ldflags=-s -o aemo-spike ./examples/aemo-spike   # OpenStick
@@ -77,7 +81,7 @@ Why a lease:
 | `-stop-below` | 200 | once running, stop at or below this price (hysteresis) |
 | `-start-soc` | 40 | do not start below this SoC |
 | `-cutoff-soc` | 30 | the inverter stops discharging here |
-| `-power` | 5000 | the window's power, W |
+| `-power` | 10500 | the window's power, W (the most foxess-local allows) |
 | `-min-hold` | 10m | once started, run at least this long |
 | `-lease` / `-renew-before` | 30m / 10m | the lease |
 | `-otlp` | off | push metrics to this OTLP/HTTP endpoint (see below) |

@@ -476,7 +476,7 @@ const CODE_TEXT = {
   update_failed: (p) => tr("update failed:") + " " + (p.detail ?? ""),
   write_unsupported: (p) => p.reason === "not_supported"
     ? tr("this inverter does not support that setting")
-    : tr("this setting is not mapped for this inverter model yet — sharing a diagnostic bundle helps us add it"),
+    : tr("this setting is not mapped for this inverter model yet — sharing a device summary helps us add it"),
   write_unverified: () => tr("untested on this inverter model / firmware — an installer can enable untested writes on the control tab"),
   device_not_identified: () => tr("the inverter has not been identified yet — try again in a minute"),
   override_held: () => tr("another token holds the schedule override"),
@@ -930,6 +930,8 @@ const SYSTEM_TITLE = {
   "maintenance-closed": tr("Maintenance window closed"),
   "alert": tr("Alert"),
   "gate-rule-loss": tr("Gate rules missing"),
+  "gate-not-applied": tr("Gate not applied: inverter blocked"),
+  "gate-files-outdated": tr("Gate files out of date"),
   "upgrade-rolled-back": tr("Upgrade rolled back"),
   "grid-lost": tr("Grid down"),
   "grid-restored": tr("Grid back"),
@@ -2159,7 +2161,6 @@ async function renderDashboard() {
         </div>
       </div>
       <div class="batt">
-        <h3 class="node-label"><span class="sm-key s-batt" aria-hidden="true"></span>${esc(tr("Battery"))}</h3>
         <div id="soc" class="hero">—</div>
         <div id="soc-meter" class="meter" role="meter" aria-label="${esc(tr("state of charge"))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div id="soc-bar" class="meter-fill"></div>
@@ -2243,7 +2244,7 @@ function writeSupport(feature) {
 
 function writeNote(feature) {
   const s = writeSupport(feature);
-  if (s === "unmapped") return `<p class="note warn">${esc(tr("Not available on this inverter model yet — the setting is not mapped. Sharing a diagnostic bundle (System → Help) helps add it."))}</p>`;
+  if (s === "unmapped") return `<p class="note warn">${esc(tr("Not available on this inverter model yet — the setting is not mapped. Sharing a device summary (System → Help) helps add it."))}</p>`;
   if (s === "not_supported") return `<p class="note warn">${esc(tr("This inverter does not support this setting."))}</p>`;
   if (s === "untested") return `<p class="note warn">${esc(tr("Untested on this inverter model. An installer can enable untested writes under Inverter → About this inverter."))}</p>`;
   return "";
@@ -2781,8 +2782,9 @@ async function renderSystem() {
     ${hubLink("updates", tr("Updates"), esc(cfg?.version ?? "—"), ICO.update)}
     ${hubLink("site", tr("Site"), esc(tr("time zone, inverter clock, battery capacity")), ICO.site)}
     ${hubLink("storage", tr("Storage"), esc(tr("how much history is kept, and how often it is saved")), ICO.storage)}
-    ${hubLink("help", tr("Help"), esc(tr("report a problem, diagnostic bundle, API description")), ICO.help)}
-    ${setup?.completed || !setup ? hubLink("setup", tr("Setup"), esc(tr("the first-run checks and choices, again")), ICO.setup) : ""}
+    ${hubLink("help", tr("Help"), esc(tr("report a problem, device summary, API description")), ICO.help)}
+    ${setup?.completed || !setup ? hubLink("setup", tr("Setup"),
+        esc(left ? tr("{n} need attention", { n: left }) : tr("the first-run checks and choices, again")), ICO.setup) : ""}
   </ul>`;
 }
 
@@ -3703,17 +3705,17 @@ function retentionNote() {
   return h ? `<p class="muted small">${esc(tr("Messages between the inverter and the cloud are kept for {hours} hours after each connection ends: an older period has its events but not its messages. Report a problem soon after it happens.", { hours: h }))}</p>` : "";
 }
 
-// diagnosticsPanel: the de-identified diagnostic bundle (installer).
-function diagnosticsPanel() {
-  return `<article class="panel">
-      <h3>${esc(tr("Diagnostics"))}</h3>
-      <p class="small">${esc(tr("Download a diagnostic bundle to help support your inverter model: recent messages and register readings, with serial numbers and dates removed. You can inspect it before sharing; nothing is uploaded."))}</p>
+// deviceSummaryPanel: the de-identified device summary (installer).
+function deviceSummaryPanel() {
+  return `<article class="panel summary">
+      <h3>${esc(tr("Device summary"))}</h3>
+      <p class="small">${esc(tr("Download a de-identified device summary — recent messages and register readings, with serial numbers and dates removed — to help support your inverter model. For a problem, use Report a problem above instead: it also adds your description and the recent problem events. You can inspect it before sharing; nothing is uploaded."))}</p>
       <div class="fields two inline">
         <label>${esc(tr("Period"))}<select id="bundle-hours">${periodOptions(bundlePeriods(PERIOD_CHOICES, S.cfg?.raw_hours)
           .map((h) => [h, BUNDLE_PERIOD_LABELS[h] ?? tr("last {hours} hours", { hours: h })]))}</select></label>
-        <button type="button" class="cmd" data-action="bundle-download">${esc(tr("Download bundle"))}</button>
+        <button type="button" class="cmd" data-action="bundle-download">${esc(tr("Download device summary"))}</button>
       </div>
-      <p class="muted small">${esc(tr("Installer role. Reporting a problem? Report a problem, on this page, adds your description and the app's checks to the same file."))}</p>
+      <p class="muted small">${esc(tr("Installer role. Reporting a problem? Use Report a problem above — it adds your description and the app's checks."))}</p>
     </article>`;
 }
 
@@ -4019,7 +4021,7 @@ async function bundleDownload() {
     return;
   }
   const name = await saveBlob(resp, "foxess-bundle.tar.gz");
-  toast(tr("diagnostic bundle saved: {name}", { name }));
+  toast(tr("device summary saved: {name}", { name }));
 }
 
 // saveBlob saves a file response under its Content-Disposition name.
@@ -4062,7 +4064,7 @@ async function renderReport() {
     <p class="muted small">${esc(tr("The file contains your description, the app's version, settings and checks, recent errors, and the raw messages between the inverter and the cloud. Serial numbers are replaced, dates are shifted, and token names are left out — you can open it (a .tar.gz) and read everything before sharing. Nothing is sent anywhere by this page. Installer role."))}</p>
     <div id="report-next" hidden></div>
   </article>
-  ${diagnosticsPanel()}
+  ${deviceSummaryPanel()}
   <article class="panel">
     <h3>${esc(tr("API description"))}</h3>
     <p class="small"><a href="${API}/openapi.yaml" target="_blank" rel="noopener">openapi.yaml</a></p>
@@ -4170,7 +4172,7 @@ function paintDeviceBanner() {
   }
   b.hidden = false;
   b.innerHTML = esc(tr("Unverified inverter model: {model} fw {fw}. Monitoring works; some settings may be unavailable.", { model: id.model, fw: id.firmware?.master ?? "?" })) +
-    (dashOnly() ? "" : ` <a href="#/settings">${esc(tr("Share a diagnostic bundle to help add support."))}</a>`);
+    (dashOnly() ? "" : ` <a href="#/settings">${esc(tr("Share a device summary to help add support."))}</a>`);
 }
 
 // ---------- command body builders ----------

@@ -2,12 +2,16 @@ package deploy
 
 import (
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // gateNS runs a script in a throwaway user+network namespace (an
@@ -309,6 +313,212 @@ func TestGateCheckOrdered(t *testing.T) {
 	for _, want := range []string{"\nAfter=foxess-gate.service\n", "\nExecCondition=/usr/local/lib/foxess-local/apply-gate.sh configured\n"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("foxess-gate-check.service lacks %q:\n%s", strings.TrimSpace(want), b)
+		}
+	}
+}
+
+// gateEnvNoRoute is gateEnv without the GATEWAY_IP override: the
+// namespace has only lo, so there is no route to the inverter — a
+// gateway host early in boot, before its DHCP lease (DEF-012).
+func gateEnvNoRoute(t *testing.T) []string {
+	t.Helper()
+	var env []string
+	for _, kv := range gateEnv(t, "") {
+		if !strings.HasPrefix(kv, "GATEWAY_IP=") {
+			env = append(env, kv)
+		}
+	}
+	return append(env, "GATEWAY_IP=")
+}
+
+// TestGateUpWithoutRoute (DEF-012, OpenStick 2026-12-21): the boot
+// re-apply ran at network-online, 45 s before the DHCP lease, found no
+// route to the inverter and exited 1 without a word; the gate came
+// back only with the 5-minute check. `up` needs no route: it tproxies
+// to the port, and the kernel takes the incoming interface's address.
+func TestGateUpWithoutRoute(t *testing.T) {
+	out := gateNS(t, gateEnvNoRoute(t), `
+bash apply-gate.sh early >/dev/null
+if bash apply-gate.sh up 2>&1; then echo "== up ok"; else echo "== up failed $?"; fi
+nft list ruleset; ip rule show
+`)
+	if !strings.Contains(out, "== up ok") {
+		t.Fatalf("up failed without a route to the inverter:\n%s", out)
+	}
+	if !strings.Contains(out, "ip saddr 192.0.2.10 tcp dport 14431 tproxy to :14431") {
+		t.Errorf("tproxy not to the port alone:\n%s", out)
+	}
+	if strings.Contains(out, "foxess_gate_boot") {
+		t.Errorf("the boot-time drop survived the gate:\n%s", out)
+	}
+}
+
+// TestGateUpKeepsExplicitAddress: GATEWAY_IP, when set, still names
+// the tproxy target (a listener bound to one address).
+func TestGateUpKeepsExplicitAddress(t *testing.T) {
+	out := gateNS(t, gateEnv(t, ""), "bash apply-gate.sh up; nft list ruleset")
+	if !strings.Contains(out, "tproxy to 192.0.2.1:14431") {
+		t.Errorf("explicit GATEWAY_IP not used:\n%s", out)
+	}
+}
+
+// TestGateFailureSaysWhy (DEF-012): a failing `up` or `early` names
+// the failing line and command on stderr (the unit's journal), never a
+// bare exit 1.
+func TestGateFailureSaysWhy(t *testing.T) {
+	env := gateEnv(t, "")
+	bad := filepath.Join(t.TempDir(), "gate.nft")
+	write(t, bad, "table ip foxess_gate { this is not nft }\n")
+	env = append(env, "GATE_NFT="+bad)
+	out := gateNS(t, env, `
+if bash apply-gate.sh up 2>&1; then echo "== up ok"; else echo "== up failed $?"; fi
+`)
+	if strings.Contains(out, "== up ok") {
+		t.Fatalf("up succeeded with a broken gate.nft:\n%s", out)
+	}
+	if !regexp.MustCompile(`apply-gate: up failed \(exit \d+\) at line \d+: nft -f`).MatchString(out) {
+		t.Errorf("the failure does not say where:\n%s", out)
+	}
+}
+
+// TestGateUnitNeedsNoNetwork (DEF-012): network-online came 45 s
+// before the address on the OpenStick; the gate needs neither, and
+// starts after the boot-time drop (and a distribution ruleset).
+func TestGateUnitNeedsNoNetwork(t *testing.T) {
+	b, err := os.ReadFile("foxess-gate.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if strings.Contains(s, "network-online.target\n") {
+		t.Errorf("foxess-gate.service still waits for network-online:\n%s", s)
+	}
+	if !strings.Contains(s, "\nAfter=foxess-gate-early.service nftables.service\n") {
+		t.Errorf("foxess-gate.service is not ordered after the boot-time drop:\n%s", s)
+	}
+}
+
+// TestGateTproxyDelivers (DEF-012): with no target address the gate
+// still hands the inverter's cloud flow to a transparent 0.0.0.0
+// listener, original destination intact. Two namespaces joined by a
+// veth: the "inverter" dials a cloud address through the gateway; this
+// test binary plays both ends (TestGateE2EHelper).
+func TestGateTproxyDelivers(t *testing.T) {
+	if err := exec.Command("unshare", "-rnm", "true").Run(); err != nil {
+		t.Skipf("no unprivileged mount+network namespaces here: %v", err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := self + " -test.run=^TestGateE2EHelper$"
+	out := gateNS(t, append(gateEnvNoRoute(t), "GATE_E2E_HELPER="+helper), `
+exec unshare -m bash -euo pipefail -c '
+mount -t tmpfs none /run && mkdir -p /run/netns
+ip netns add inv
+ip link add gw0 type veth peer name inv0
+ip link set inv0 netns inv
+ip addr add 192.0.2.1/24 dev gw0; ip link set gw0 up
+ip -n inv addr add 192.0.2.10/24 dev inv0; ip -n inv link set inv0 up
+ip -n inv route add default via 192.0.2.1
+bash apply-gate.sh up
+mkfifo /run/ready
+exec 3<>/run/ready  # read-write: never blocks, so the read below stays bounded
+GATE_E2E_ROLE=listen GATE_E2E_READY=/run/ready $GATE_E2E_HELPER & l=$!
+read -r -t 10 _ <&3
+GATE_E2E_ROLE=dial ip netns exec inv $GATE_E2E_HELPER
+wait $l
+'`)
+	if !strings.Contains(out, "E2E accepted 192.0.2.10 -> 203.0.113.7:14431") {
+		t.Errorf("the tproxied flow did not reach the listener:\n%s", out)
+	}
+}
+
+// TestGateE2EHelper is TestGateTproxyDelivers's two ends; it does
+// nothing unless GATE_E2E_ROLE is set.
+func TestGateE2EHelper(t *testing.T) {
+	switch os.Getenv("GATE_E2E_ROLE") {
+	case "listen":
+		lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+			var serr error
+			if err := c.Control(func(fd uintptr) {
+				serr = syscall.SetsockoptInt(int(fd), syscall.SOL_IP, syscall.IP_TRANSPARENT, 1)
+			}); err != nil {
+				return err
+			}
+			return serr
+		}}
+		l, err := lc.Listen(t.Context(), "tcp4", "0.0.0.0:14431")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// bound: the dialer may start (no sleep guessing at readiness)
+		//nolint:gosec // G703: the path is the test's own FIFO, set by TestGateTproxyDelivers
+		if err := os.WriteFile(os.Getenv("GATE_E2E_READY"), []byte("listening\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if tl, ok := l.(*net.TCPListener); ok {
+			_ = tl.SetDeadline(time.Now().Add(5 * time.Second))
+		}
+		c, err := l.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		host, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+		fmt.Printf("E2E accepted %s -> %s\n", host, c.LocalAddr())
+	case "dial":
+		c, err := net.DialTimeout("tcp4", "203.0.113.7:14431", 3*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.Close()
+	}
+}
+
+// TestGateCheckTellsBlockedFromUnfiltered (DEF-012): the check found
+// `foxess_gate` missing after each power cut and reported rule loss —
+// "the inverter was unfiltered" — while the boot-time drop still blocked
+// it. Boot drop only is its own result, not-applied; no table at all
+// stays rule-loss. `show` says the same (exit 3 for boot drop only).
+// The status file records whether the check's own apply worked
+// (reapply=ok|failed): a failed repair is never reported as a recovery
+// (Greptile, v0.10.0..9dc5486).
+func TestGateCheckTellsBlockedFromUnfiltered(t *testing.T) {
+	const (
+		bootDrop   = "bash apply-gate.sh early >/dev/null"
+		noTables   = ":"
+		applyOK    = "/bin/true"
+		applyFail  = "/bin/false"
+		ruleLoss   = "result=rule-loss\n"
+		notApplied = "result=not-applied\n"
+	)
+	for name, tc := range map[string]struct {
+		setup, apply, result, detail, reapply string
+		show                                  string
+	}{
+		"boot drop only":              {bootDrop, applyOK, notApplied, "boot-time drop", "reapply=ok\n", "== show 3"},
+		"boot drop only, apply fails": {bootDrop, applyFail, notApplied, "boot-time drop", "reapply=failed\n", "== show 3"},
+		"no tables":                   {noTables, applyOK, ruleLoss, "table ip foxess_gate missing", "reapply=ok\n", "== show 1"},
+		"no tables, apply fails":      {noTables, applyFail, ruleLoss, "table ip foxess_gate missing", "reapply=failed\n", "== show 1"},
+	} {
+		status := filepath.Join(t.TempDir(), "status")
+		env := append(gateEnv(t, ""), "CONNTRACK=/nonexistent/conntrack", "APPLY="+tc.apply, "STATUS_DIR="+status)
+		out := gateNS(t, env, tc.setup+`
+if bash check-gate.sh; then echo "== check ok"; else echo "== check failed"; fi
+if bash apply-gate.sh show; then echo "== show 0"; else echo "== show $?"; fi
+`)
+		if !strings.Contains(out, "== check failed") || !strings.Contains(out, tc.show) {
+			t.Errorf("%s: check/show:\n%s", name, out)
+		}
+		if strings.HasPrefix(name, "boot drop only") && !strings.Contains(out, "boot-time drop only") {
+			t.Errorf("%s: show does not say so:\n%s", name, out)
+		}
+		b, err := os.ReadFile(filepath.Join(status, "status")) //nolint:gosec // G304: the test's own temp dir
+		if err != nil {
+			t.Fatalf("%s: no status file: %v", name, err)
+		}
+		if s := string(b); !strings.Contains(s, tc.result) || !strings.Contains(s, tc.detail) || !strings.Contains(s, tc.reapply) {
+			t.Errorf("%s: status file:\n%s", name, s)
 		}
 	}
 }

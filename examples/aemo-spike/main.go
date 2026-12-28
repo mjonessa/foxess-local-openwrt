@@ -22,7 +22,7 @@ import (
 
 // The defaults (the flags' help says what each is).
 const (
-	defPowerW      = 5000
+	defPowerW      = 10500 // the most foxess-local allows: a spike never cuts an owner's own force window down
 	defStartAbove  = 300.0
 	defStopBelow   = 200.0
 	defStartSoc    = 40
@@ -54,7 +54,7 @@ func parseFlags(args []string) (config, error) {
 	c := config{}
 	fs := flag.NewFlagSet("aemo-spike", flag.ContinueOnError)
 	fs.StringVar(&c.foxess, "foxess", "http://127.0.0.1:18080", "foxess-local's address")
-	fs.StringVar(&c.name, "name", "aemo-spike", "the name of this sidecar's token (FOXESS_TOKEN): an override held by another token is left alone")
+	fs.StringVar(&c.name, "name", "aemo-spike", "the name of this sidecar's token (FOXESS_TOKEN): its metrics' service name, and how an older foxess-local's override is recognised as its own")
 	fs.StringVar(&c.region, "region", "VIC1", "the NEM region (NSW1, QLD1, SA1, TAS1, VIC1)")
 	fs.StringVar(&c.nemweb, "nemweb", "https://nemweb.com.au", "AEMO's NEMWeb")
 	fs.IntVar(&c.powerW, "power", defPowerW, "the force discharge's power (W)")
@@ -149,6 +149,15 @@ type sidecar struct {
 	metrics *Metrics // nil = no metrics
 }
 
+// mine: this sidecar's token holds o. foxess-local says so ("yours");
+// one too old to say is matched by the holder's name.
+func (s *sidecar) mine(o *Override) bool {
+	if o.Yours != nil {
+		return *o.Yours
+	}
+	return o.Holder == s.cfg.name
+}
+
 // tick makes one decision and acts on it, then pushes what it saw.
 func (s *sidecar) tick(ctx context.Context, now time.Time) {
 	obs := observation{now: now, socPct: -1}
@@ -166,7 +175,7 @@ func (s *sidecar) tick(ctx context.Context, now time.Time) {
 	obs.socPct, obs.known = in.SocPct, true
 	if o := st.Override; o != nil && o.Active {
 		obs.overrideActive = true
-		if o.Holder != s.cfg.name {
+		if !s.mine(o) {
 			slog.Info("the override is held by another token; left alone", "holder", o.Holder, "until", o.Until)
 			return
 		}

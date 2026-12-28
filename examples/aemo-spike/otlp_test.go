@@ -222,7 +222,7 @@ func newMetricsSidecar(t *testing.T, foxessURL string, col *httptest.Server, src
 	cfg := config{name: sidecarName, region: vic1, powerW: 5000, policy: testPolicy}
 	return &sidecar{
 		cfg: cfg,
-		api: &Client{Base: foxessURL, Token: "tok", Client: http.DefaultClient},
+		api: &Client{Base: foxessURL, Token: testToken, Client: http.DefaultClient},
 		src: src,
 		metrics: newMetrics(otlpConfig{
 			Endpoint: col.URL + "/v1/metrics",
@@ -341,7 +341,7 @@ func TestTickExportsErrors(t *testing.T) {
 	if byAttr(t, ps["aemo_spike.errors"], "source", "nemweb") != 1 {
 		t.Fatalf("errors: %+v", ps["aemo_spike.errors"])
 	}
-	if calls, _ := fake.take(""); calls != "GET /api/v1/state" {
+	if calls, _ := fake.take(""); calls != callState {
 		t.Fatalf("calls: %s", calls)
 	}
 }

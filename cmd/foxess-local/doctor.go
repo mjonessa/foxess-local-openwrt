@@ -226,7 +226,8 @@ func unitCheck(env doctorEnv, unit, title, fix string) api.Check {
 }
 
 // lastGateCheck: the 5-minute rule-loss check's timer, and its last
-// result (a failure means it found RULE-LOSS and re-applied the gate).
+// result (a failure means it found RULE-LOSS or NOT-APPLIED and
+// re-applied the gate).
 func lastGateCheck(env doctorEnv) api.Check {
 	c := unitCheck(env, "foxess-gate-check.timer", "Last gate check",
 		"Start it: "+hints(env).StartGateCheck+".")
@@ -239,7 +240,7 @@ func lastGateCheck(env doctorEnv) api.Check {
 		c.Detail = "the rules were in place at the last 5-minute check"
 	default:
 		c.Status = api.CheckFail
-		c.Detail = "the last check failed (" + r + "): it found RULE-LOSS or could not re-apply the gate"
+		c.Detail = "the last check failed (" + r + "): it found RULE-LOSS or the gate not applied (NOT-APPLIED), or could not re-apply it"
 		c.Fix = "See " + hints(env).GateLogs + "; re-apply with " + hints(env).RestartGate + "."
 	}
 	return c
@@ -252,7 +253,13 @@ func doctorGateRules(env doctorEnv) api.Check {
 		c.Status, c.Detail = api.CheckPending, "not checked: reading the firewall needs root — run `sudo foxess-local doctor` (as root on OpenWrt)"
 		return c
 	}
-	if _, code, err := env.run(applyGate, "show"); err != nil || code != 0 {
+	_, code, err := env.run(applyGate, "show")
+	if err == nil && code == 3 { // boot-time drop only (DEF-012)
+		c.Status, c.Detail = api.CheckFail, "the gate was never applied: the boot-time drop blocks the inverter (no cloud, and no data for the app)"
+		c.Fix = "See why: " + hints(env).GateBootLogs + "; apply it: " + hints(env).RestartGate + "."
+		return c
+	}
+	if err != nil || code != 0 {
 		c.Status, c.Detail = api.CheckFail, "the gate's table or routing is missing: the inverter is not filtered"
 		c.Fix = "Re-apply it: " + hints(env).RestartGate + "."
 		return c

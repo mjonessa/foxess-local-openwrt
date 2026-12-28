@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"foxesslocal/deploy"
 	"foxesslocal/internal/api"
 	"foxesslocal/internal/frame"
 	"foxesslocal/internal/framesvc"
@@ -43,6 +44,8 @@ var systemNotices = map[string]struct {
 	api.SystemBatteryLow:              {notify.Warning, "Battery low"},
 	api.SystemBatteryForecastLow:      {notify.Warning, "Battery running low"},
 	api.SystemGateRuleLoss:            {notify.Critical, "Gate rule loss: the inverter was unfiltered"},
+	api.SystemGateNotApplied:          {notify.Warning, "Gate not applied: the inverter was blocked"},
+	api.SystemGateFilesOutdated:       {notify.Warning, "Re-run the installer: the gate files are out of date"},
 	api.SystemUpgradeRolledBack:       {notify.Critical, "Upgrade rolled back"},
 	api.SystemMaintenanceOpened:       {notify.Warning, "Maintenance window opened: the cloud may write to the inverter"},
 	api.SystemMaintenanceClosed:       {notify.Warning, "Maintenance window closed"},
@@ -207,6 +210,7 @@ func (h *handle) startNotify(ctx context.Context) {
 	}()
 	go watchGateStatus(ctx, gateStatusPath(), func(e api.SystemEvent) { h.bus.PublishSystem(e) })
 	h.announceRestart()
+	h.announceGateFiles()
 	if h.upd == nil {
 		return
 	}
@@ -219,6 +223,24 @@ func (h *handle) startNotify(ctx context.Context) {
 		if err := h.st.SetSetting(rollbackAnnounced, key); err != nil {
 			slog.Warn("notify: could not record the rollback announcement", "err", err)
 		}
+	}
+}
+
+// announceGateFiles sends the "re-run the installer" notice once per
+// expected gate revision (not again after a restart).
+func (h *handle) announceGateFiles() {
+	last, _, err := h.st.Setting(gateFilesAnnounced)
+	if err != nil {
+		return
+	}
+	script, stamp := gateFilePaths(h.gateLib)
+	ev, key, ok := gateFilesNotice(script, stamp, deploy.GateRevision(), version, last)
+	if !ok {
+		return
+	}
+	h.bus.PublishSystem(ev)
+	if err := h.st.SetSetting(gateFilesAnnounced, key); err != nil {
+		slog.Warn("notify: could not record the gate-files announcement", "err", err)
 	}
 }
 

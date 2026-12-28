@@ -89,6 +89,7 @@ func TestNoticeWatcherSystem(t *testing.T) {
 		ch <- api.Event{Kind: api.EventSnapshot, Data: api.SnapshotEvent{}}
 		ch <- sys(api.SystemAlert, "command c1 failed: timeout")
 		ch <- sys(api.SystemGateRuleLoss, "table missing; re-applied")
+		ch <- sys(api.SystemGateNotApplied, "boot-time drop only; applied")
 		ch <- sys(api.SystemUpgradeRolledBack, "v0.2.0 → v0.1.9")
 		ch <- sys(api.SystemMaintenanceOpened, "opened 1h")
 		ch <- sys(api.SystemMaintenanceExtended, "re-armed")
@@ -98,7 +99,7 @@ func TestNoticeWatcherSystem(t *testing.T) {
 		synctest.Wait()
 		cancel()
 		<-done
-		want := []string{"alert", "gate-rule-loss", "upgrade-rolled-back", "maintenance-opened", "maintenance-closed", "forward-mode-changed", "firmware-task"}
+		want := []string{"alert", "gate-rule-loss", "gate-not-applied", "upgrade-rolled-back", "maintenance-opened", "maintenance-closed", "forward-mode-changed", "firmware-task"}
 		got := log.events()
 		if len(got) != len(want) {
 			t.Fatalf("notices %v, want %v", got, want)
@@ -300,5 +301,15 @@ func TestFirmwareFileEvent(t *testing.T) {
 		if _, ok := systemNotices[ty]; !ok {
 			t.Errorf("%s is not notified", ty)
 		}
+	}
+}
+
+// TestGateNotAppliedNotice (DEF-012): the boot-time drop alone blocked
+// the inverter; the notice is a warning that says so, never "unfiltered"
+// (three power cuts were each announced as critical rule loss).
+func TestGateNotAppliedNotice(t *testing.T) {
+	n, ok := systemNotices[api.SystemGateNotApplied]
+	if !ok || n.sev != notify.Warning || strings.Contains(n.title, "unfiltered") || !strings.Contains(n.title, "blocked") {
+		t.Fatalf("gate-not-applied notice %+v (notified %v)", n, ok)
 	}
 }

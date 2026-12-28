@@ -21,18 +21,27 @@
 #   down  removes the gate's tables (and the boot-time drop) and — only
 #         if this script created them — the fwmark routing. The
 #         one-command rollback.
-#   show  dumps the live gate state (rules, counters, fwmark routing).
+#   show  dumps the live gate state (rules, counters, fwmark routing);
+#         exits 1 with no gate, 3 with only the boot-time drop.
 #   configured  exits 0 when there is an inverter address, 1 (saying so)
 #         when there is none yet (installer --no-inverter): the units'
 #         ExecCondition, so they stay inactive rather than failed.
 #
 # Environment overrides: INVERTER_IP (no default: gate.env), INVERTER_MAC
-# (optional: gate.env), GATEWAY_IP (default: auto-detected as the source
-# we reach the inverter from), TPROXY_PORT (default 14431), GATE_NFT
+# (optional: gate.env), GATEWAY_IP (optional: the tproxy target address;
+# default none — the kernel takes the address of the interface the
+# packet came in on, so `up` needs no route and works before the
+# network has an address, DEF-012), TPROXY_PORT (default 14431), GATE_NFT
 # (default /etc/foxess-local/gate.nft), GATE_ENV (default
 # /etc/foxess-local/gate.env).
 
-set -euo pipefail
+set -Eeuo pipefail
+
+# A failure names its line and command (the unit's journal). Without it
+# `up` died of set -e inside a command substitution and exited 1 with
+# nothing logged (DEF-012).
+GATE_CMD="${1:-up}"
+trap 'echo "apply-gate: ${GATE_CMD} failed (exit $?) at line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
 # Persistent gate knobs (installer-seeded /etc/foxess-local/gate.env).
 # Sourced fill-only: a variable already set in the environment wins
@@ -87,16 +96,6 @@ deletions() {
     true
 }
 
-gateway_ip() {
-    if [[ -n "${GATEWAY_IP:-}" ]]; then
-        echo "${GATEWAY_IP}"
-        return
-    fi
-    # the source we use to reach the inverter = this box's LAN IP
-    # sed, not grep -P: busybox grep (OpenWrt) has no -P
-    ip -4 route get "$INVERTER_IP" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | tail -1
-}
-
 # The presence checks read the whole listing before matching it: piped
 # into `grep -q` under pipefail, ip dies of SIGPIPE when grep stops at
 # the first match with output still to come, and the rule reads as
@@ -136,12 +135,10 @@ ensure_routing() {
 }
 
 cmd_up() {
-    local gw tmp
-    gw="$(gateway_ip)"
-    if [[ -z "$gw" ]]; then
-        log "up: cannot auto-detect GATEWAY_IP; set it explicitly"
-        exit 1
-    fi
+    # the tproxy target: the port alone unless GATEWAY_IP names an
+    # address. With no address the kernel uses the incoming interface's,
+    # and the app's 0.0.0.0 listener takes the flow: no route needed.
+    local gw="${GATEWAY_IP:-}" tmp
     tmp="$(mktemp)"
     {
         deletions
@@ -215,8 +212,14 @@ cmd_down() {
     fi
 }
 
+# show exits 1 when there is no gate, 3 when only the boot-time drop
+# is loaded: the inverter is blocked, not unfiltered (DEF-012).
 cmd_show() {
     if ! nft list table "ip $TABLE" >/dev/null 2>&1; then
+        if present ip "$BOOT_TABLE"; then
+            echo "table ip ${TABLE}: not present — boot-time drop only (${BOOT_TABLE}): the inverter is blocked"
+            exit 3
+        fi
         echo "table ip ${TABLE}: not present"
         exit 1
     fi

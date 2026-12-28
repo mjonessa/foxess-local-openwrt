@@ -96,6 +96,9 @@ type runOpts struct {
 	// a bubble reader must never park on the pool while the
 	// root-group flusher holds a conn).
 	storeOpen func(string, string) (*store.Store, error)
+	// gateLib overrides the gate files' directory (gateLibDir): a test
+	// must not read the host's own install
+	gateLib string
 }
 
 func withProx(p *prox.Prox) runOption {
@@ -104,6 +107,10 @@ func withProx(p *prox.Prox) runOption {
 
 func withStoreOpen(f func(string, string) (*store.Store, error)) runOption {
 	return func(o *runOpts) { o.storeOpen = f }
+}
+
+func withGateLib(dir string) runOption {
+	return func(o *runOpts) { o.gateLib = dir }
 }
 
 // handle is the built stack (the smoke drives its ladder and REST
@@ -129,6 +136,8 @@ type handle struct {
 	scanner *scan.Scanner
 	cfg     *config.Config
 	clk     func() time.Time
+	// gateLib is the gate files' directory (gateLibDir; a test's own)
+	gateLib string
 	st      *store.Store
 	fwd     *forward.State
 	maint   *forward.Maintenance
@@ -224,6 +233,10 @@ func startupHandle(cfg *config.Config, o *runOpts, clk func() time.Time) (*handl
 		return nil, err
 	}
 	h := &handle{cfg: cfg, clk: clk, st: st, fwd: fwd, set: set, prox: p, proxOwned: proxOwned, bus: api.NewBus(), clockTrack: &siteclock.Tracker{}}
+	h.gateLib = gateLibDir
+	if o.gateLib != "" {
+		h.gateLib = o.gateLib
+	}
 	h.bus.SetMaxSubscribers(maxStreams)
 	h.maint = forward.NewMaintenance(st, clk, func() policy.ForwardMode {
 		m, _, _ := h.fwd.Get()
@@ -530,7 +543,7 @@ func (h *handle) buildMux(cfg *config.Config, tok *api.TokenStore) http.Handler 
 	h.scanner = scan.New(scan.GatewayReader(h.gw, scanOrigin), h.clk)
 	h.notifier = notify.New(h.notifyTargets, h.clk, notify.WithOutbox(storeOutbox{h.st}), notify.WithJournal(api.NoticeJournal(h.st, h.bus)))
 	apiH := api.New(h.st, h.gw, h.maint, tok, h.fwd, h.bus, h.clk, api.WithInfo(info), api.WithUpdate(h.upd), api.WithScanner(h.scanner), api.WithCaptures(h.capt), api.WithFirmware(h.fw),
-		api.WithReadyChecks(h.readyChecks), api.WithNoInverter(func() bool { return noInverter(gateEnvPath) }), api.WithNotifier(h.notifier), api.WithSocEstimate(&h.soc.est), api.WithSynAck(h.svc),
+		api.WithReadyChecks(h.readyChecks), api.WithHostSetupChecks(h.gateFilesLine), api.WithNoInverter(func() bool { return noInverter(gateEnvPath) }), api.WithNotifier(h.notifier), api.WithSocEstimate(&h.soc.est), api.WithSynAck(h.svc),
 		api.WithClockEstimate(h.clockTrack), api.WithClockKeeping(h.clockSync.Status),
 		api.WithIdentityHint(cfg.TLS.IdentityHint))
 	h.apiSrv = apiH

@@ -86,4 +86,4 @@ Invariants that must hold across all implementations. C-001…C-006 were ratifie
 
 (C-008 ratified 2026-11-16 — see Safety constraints.)
 
-(None pending — C-001…C-007 is the full ratified invariant set (C-001/C-002 reworded 2026-11-13). Graduation candidates in `07-deficiencies.md`: DEF-001 (data freshness — blocked on a live telemetry source under the current uplink form, 2026-11-16) and DEF-002 (telemetry fidelity — the field set must be defined per uplink form); DEF-003 is live and awaits only the reboot drill.)
+(None pending — C-001…C-007 is the full ratified invariant set (C-001/C-002 reworded 2026-11-13). Graduation candidates in `07-deficiencies.md`: DEF-001 (data freshness — blocked on a live telemetry source under the current uplink form, 2026-11-16) and DEF-002 (telemetry fidelity — the field set must be defined per uplink form); DEF-003 is live and passed its reboot drill on 2026-12-22: it awaits only the owner's promotion decision.)

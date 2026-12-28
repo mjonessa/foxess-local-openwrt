@@ -43,8 +43,63 @@ version; anything else bumps the patch version.
 
 ### Changed
 
+- `installer-openwrt.sh` stamps the gate-files revision, so the "Gate
+  files" check works on OpenWrt, and a re-run re-applies a running gate
+  atomically instead of restarting it.
 - The gate scripts no longer need GNU grep (`grep -P`), so they run with
   busybox.
+
+## [v0.11.0] - 2026-12-27
+
+### Added
+
+- A `gate-not-applied` notice (warning): the gate check found the
+  gate missing while the boot-time drop still blocked the inverter,
+  and applied it. Readiness and `doctor` say the same. When the
+  check cannot put the gate back, its notice and readiness line say so
+  instead of reporting a recovery.
+- A "Gate files" check (System → Setup, readiness, `doctor`) and one
+  `gate-files-outdated` notice when the gate files are older than the
+  running version expects: a self-upgrade replaces only the binary,
+  so they say why and how to re-run the installer. The installer
+  stamps the revision it wrote. After setup, the System page's Setup
+  link counts what needs attention.
+- The schedule override (`GET /state`, `GET` and `PUT
+  /schedule/override`) has `yours`: true when the caller's token
+  holds it. A sidecar tells its own override from another's without
+  knowing its token's name.
+
+### Changed
+
+- The dashboard no longer shows a “Battery” heading above
+  the large state-of-charge value.
+- The Help page's download panel is now “Device summary"
+  (was “Diagnostics”). The problem-report panel is tinted
+  amber and the device-summary panel green, so the two
+  downloads are distinguishable at a glance.
+
+### Fixed
+
+- The gate now loads at boot. It waited for the network, then
+  failed without a word when the address came later (OpenStick: 45 s
+  later). The 5-minute check applied it, and after each power cut the
+  owner got a critical "the inverter was unfiltered". It was blocked,
+  not unfiltered, but sent no data for about 5 minutes. The gate now
+  needs no route; a failure names its line. Re-run `installer.sh` to
+  get the fixed gate scripts and unit (DEF-012).
+- A re-run of the installer applies the new gate at once. It used to
+  write the new files and leave the running gate as it was until a
+  reboot. The gate unit reloads (one atomic replacement), never
+  restarts (a stop would leave the inverter unfiltered for a moment).
+- `examples/aemo-spike` recognises its own override from `yours`.
+  With a token not named like `-name`, it took its override for
+  another's: a spike's discharge ran on after the price fell, until
+  its lease ended. It still matches `-name` on a foxess-local too old
+  to say.
+- `examples/aemo-spike` discharges at 10500 W by default (was 5000 W),
+  the most foxess-local allows. A spike inside the owner's own force
+  window no longer cuts its power; the export limit still caps what
+  reaches the grid.
 
 ## [v0.10.0] - 2026-12-21
 

@@ -134,3 +134,19 @@ func TestDoctorAppDown(t *testing.T) {
 		t.Errorf("app down:\n%s", s)
 	}
 }
+
+// TestDoctorBootDropOnly (DEF-012): `apply-gate.sh show` exits 3 when
+// only the boot-time drop is loaded — the inverter is blocked, not
+// unfiltered; doctor says so (still a failure: no data reaches the app).
+func TestDoctorBootDropOnly(t *testing.T) {
+	f := healthyHost()
+	f.gateShow = 3
+	var out bytes.Buffer
+	if code := doctor(f.env(t), &out); code != 1 {
+		t.Fatalf("exit %d:\n%s", code, out.String())
+	}
+	s := out.String()
+	if !strings.Contains(s, "blocks the inverter") || strings.Contains(s, "not filtered") {
+		t.Errorf("boot drop only:\n%s", s)
+	}
+}

@@ -364,3 +364,34 @@ func TestOverrideWindowEdges(t *testing.T) {
 		t.Fatalf("group %s–%s, want 23:40–%s", g.Start, g.End, hhmmDayEnd)
 	}
 }
+
+// TestScheduleOverrideYours: the override tells its caller whether the
+// caller's token holds it, so a sidecar recognises its own override
+// without knowing its token's name (aemo-spike, 2026-12-22: it took its
+// own override for another's and left a spike's discharge running).
+func TestScheduleOverrideYours(t *testing.T) {
+	h := newHarness(t)
+	seedOwner(h, testBase)
+	var put ScheduleOverride
+	decodeJSON(t, h.do(t, httpPut, pathOverride, RoleStandard, overrideBody(testBase.Add(30*time.Minute), 30)), &put)
+	if !put.Yours {
+		t.Fatalf("PUT reply: %+v", put)
+	}
+	for _, c := range []struct {
+		role Role
+		want bool
+	}{{RoleStandard, true}, {RoleReadOnly, false}, {RoleInstaller, false}} {
+		var got ScheduleOverride
+		decodeJSON(t, h.do(t, httpGet, pathOverride, c.role, nil), &got)
+		if got.Yours != c.want {
+			t.Errorf("GET as %s: yours %v, want %v", c.role, got.Yours, c.want)
+		}
+		var st struct {
+			Override *ScheduleOverride `json:"schedule_override"`
+		}
+		decodeJSON(t, h.do(t, httpGet, "/api/v1/state", c.role, nil), &st)
+		if st.Override == nil || st.Override.Yours != c.want {
+			t.Errorf("/state as %s: %+v, want yours %v", c.role, st.Override, c.want)
+		}
+	}
+}

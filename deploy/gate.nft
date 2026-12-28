@@ -17,7 +17,8 @@
 #
 # Allowed from the inverter (everything else: drop; logged at most
 # 10/minute with prefix "foxess-gate: "):
-#   TCP 14431 -> TPROXY to the local listener @GATEWAY_IP@:@TPROXY_PORT@
+#   TCP 14431 -> TPROXY to the local listener :@TPROXY_PORT@ (the address of
+#     the interface it came in on; GATEWAY_IP, when set, names one)
 #   UDP/TCP 53 -> local resolver (observation only — the inverter dials
 #               raw IPs)
 #   UDP 123    -> NTP

@@ -363,3 +363,18 @@ func TestSettingsSocEstimate(t *testing.T) {
 		t.Fatalf("standard: %d", rr.Code)
 	}
 }
+
+// TestSetupHostChecks: the host's own setup lines (the gate files'
+// revision) join the checklist — the web UI's view of the install.
+func TestSetupHostChecks(t *testing.T) {
+	h := newHarness(t)
+	withSettings(t, h)
+	WithHostSetupChecks(func() []Check {
+		return []Check{{ID: "gate_files", Title: "Gate files", Status: checkWarn, Detail: "older", Fix: "re-run the installer"}}
+	})(h.srv)
+	var b setupBody
+	decode(t, h.do(t, httpGet, pathSetup, RoleInstaller, nil), &b)
+	if b.status("gate_files") != checkWarn {
+		t.Fatalf("host check missing: %+v", b)
+	}
+}

@@ -61,6 +61,7 @@ type Hints struct {
 	StartGate      string
 	RestartGate    string
 	GateLogs       string
+	GateBootLogs   string // why the gate did not load at boot
 	StartGateCheck string // the 5-minute rule-loss check
 	Reinstall      string // re-run the installer (keeps the config)
 	InstallWithIP  string // installer with --inverter-ip <address>
@@ -77,6 +78,7 @@ var hints = map[Kind]Hints{
 		StartGate:      "`sudo systemctl start foxess-gate`",
 		RestartGate:    "`sudo systemctl restart foxess-gate`",
 		GateLogs:       "`journalctl -t foxess-gate -n 20`",
+		GateBootLogs:   "`journalctl -u foxess-gate -b`",
 		StartGateCheck: "`sudo systemctl enable --now foxess-gate-check.timer`",
 		Reinstall:      "`sudo bash installer.sh install`",
 		InstallWithIP:  "`sudo ./installer.sh install --inverter-ip <address>`",
@@ -90,6 +92,7 @@ var hints = map[Kind]Hints{
 		StartGate:      "`/etc/init.d/foxess-gate start`",
 		RestartGate:    "`/etc/init.d/foxess-gate restart`",
 		GateLogs:       "`logread -e foxess-gate | tail -n 20`",
+		GateBootLogs:   "`logread | grep -E 'foxess-gate|apply-gate'`",
 		StartGateCheck: "`sh installer-openwrt.sh install` (it adds check-gate.sh to root's crontab) and `/etc/init.d/cron restart`",
 		Reinstall:      "`sh installer-openwrt.sh install`",
 		InstallWithIP:  "`sh installer-openwrt.sh install --inverter-ip <address>`",
