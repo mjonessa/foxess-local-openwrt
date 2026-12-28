@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -44,6 +45,91 @@ func TestGateStatusCheck(t *testing.T) {
 	if c := gateStatusCheck(path, now); c.Status != api.CheckWarn {
 		t.Fatalf("stale: %+v", c)
 	}
+	// DEF-012: the boot-time drop alone blocks the inverter — a warning
+	// that says so, never "unfiltered"
+	writeStatus(t, path, now.Add(-time.Minute), "not-applied", "the gate was not applied: the boot-time drop is still in place")
+	if c := gateStatusCheck(path, now); c.Status != api.CheckWarn || !strings.Contains(c.Detail, "blocked") || strings.Contains(c.Detail, "unfiltered") || c.Fix == "" {
+		t.Fatalf("not applied: %+v", c)
+	}
+}
+
+// TestGateStatusCheckFailedRepair: a failed repair is a failure, and
+// never claims the gate is back (Greptile, v0.10.0..9dc5486).
+func TestGateStatusCheckFailedRepair(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	path := filepath.Join(t.TempDir(), "status")
+	writeStatusRepairFailed(t, path, now.Add(-time.Minute), "not-applied", "the gate was not applied")
+	if c := gateStatusCheck(path, now); c.Status != api.CheckFail || strings.Contains(c.Detail, "and applied it") || !strings.Contains(c.Detail, "failed") {
+		t.Fatalf("not applied, apply failed: %+v", c)
+	}
+	writeStatusRepairFailed(t, path, now.Add(-time.Minute), "rule-loss", "table ip foxess_gate missing")
+	if c := gateStatusCheck(path, now); c.Status != api.CheckFail || strings.Contains(c.Detail, "and re-applied") || !strings.Contains(c.Detail, "failed") {
+		t.Fatalf("rule loss, re-apply failed: %+v", c)
+	}
+}
+
+// writeStatusRepairFailed writes a check result whose repair failed.
+func writeStatusRepairFailed(t *testing.T, path string, ts time.Time, result, detail string) {
+	t.Helper()
+	body := "ts=" + strconv.FormatInt(ts.Unix(), 10) + "\nresult=" + result + "\ndetail=" + detail + "\nreapply=failed\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestWatchGateFailedRepair: the notice says when the check could not
+// put the gate back (Greptile, v0.10.0..9dc5486).
+func TestWatchGateFailedRepair(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "status")
+		var mu sync.Mutex
+		var got []api.SystemEvent
+		publish := func(e api.SystemEvent) { mu.Lock(); got = append(got, e); mu.Unlock() }
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { watchGateStatus(ctx, path, publish); close(done) }()
+		synctest.Wait()
+		writeStatusRepairFailed(t, path, time.Now(), "not-applied", "the gate was not applied")
+		time.Sleep(gatePollEvery)
+		synctest.Wait()
+		writeStatusRepairFailed(t, path, time.Now().Add(time.Second), "rule-loss", "table ip foxess_gate missing")
+		time.Sleep(gatePollEvery)
+		synctest.Wait()
+		cancel()
+		<-done
+		mu.Lock()
+		defer mu.Unlock()
+		if len(got) != 2 ||
+			got[0].Detail != "the gate was not applied (applying it failed: the inverter is still blocked)" ||
+			got[1].Detail != "table ip foxess_gate missing (re-applying the gate failed)" {
+			t.Fatalf("published %+v", got)
+		}
+	})
+}
+
+// TestWatchGateNotApplied (DEF-012): a not-applied result is published
+// as gate-not-applied, not as rule loss.
+func TestWatchGateNotApplied(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "status")
+		var mu sync.Mutex
+		var got []api.SystemEvent
+		publish := func(e api.SystemEvent) { mu.Lock(); got = append(got, e); mu.Unlock() }
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { watchGateStatus(ctx, path, publish); close(done) }()
+		synctest.Wait()
+		writeStatus(t, path, time.Now(), "not-applied", "the gate was not applied")
+		time.Sleep(gatePollEvery)
+		synctest.Wait()
+		cancel()
+		<-done
+		mu.Lock()
+		defer mu.Unlock()
+		if len(got) != 1 || got[0].Type != api.SystemGateNotApplied || got[0].Detail != "the gate was not applied (it has been applied now)" {
+			t.Fatalf("published %+v", got)
+		}
+	})
 }
 
 // TestWatchGateStatus: each new rule-loss result is published once, as

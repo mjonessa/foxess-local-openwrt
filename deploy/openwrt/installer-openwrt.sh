@@ -233,7 +233,7 @@ cmd_install() {
 	[ "$(id -u)" = 0 ] || die "run as root"
 	[ -f /etc/openwrt_release ] || die "this is the OpenWrt installer; use installer.sh on a systemd machine"
 	command -v fw4 >/dev/null 2>&1 || die "firewall4 (nftables) is required: OpenWrt 22.03 or newer"
-	for f in apply-gate.sh check-gate.sh upgrade-guard.sh gate.nft; do
+	for f in apply-gate.sh check-gate.sh upgrade-guard.sh gate.nft gate-revision; do
 		[ -f "$DEPLOY/$f" ] || die "missing $DEPLOY/$f (run from a checkout of the repository)"
 	done
 	echo "Installing foxess-local for OpenWrt"
@@ -258,6 +258,9 @@ cmd_install() {
 	done
 	put "$HERE/run.sh" "$LIB/run.sh" 0755
 	put "$DEPLOY/gate.nft" "$ETC/gate.nft" 0644
+	# the revision of the gate files just written: the app asks for a
+	# re-run of the installer when it expects a newer one
+	put "$DEPLOY/gate-revision" "$LIB/gate-revision" 0644
 	put "$HERE/foxess-local.capabilities.json" "$CAPS" 0644
 	for s in foxess-local foxess-gate foxess-gate-early; do
 		put "$HERE/$s.init" "/etc/init.d/$s" 0755
@@ -298,7 +301,9 @@ $MINT"
 		/etc/init.d/$s enable
 	done
 	if [ "$START" = 1 ]; then
-		/etc/init.d/foxess-gate restart
+		# start, never restart: `up` replaces a running gate in one atomic
+		# transaction; a restart's stop would leave the inverter unfiltered
+		/etc/init.d/foxess-gate start
 		"$LIB/apply-gate.sh" show >/dev/null || die "the gate did not come up: see logread -e foxess-gate"
 		say "gate up"
 		/etc/init.d/foxess-local restart

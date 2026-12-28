@@ -305,7 +305,7 @@ type State struct {
 }
 
 // handleState is GET /state (spec getState): the normalized snapshot.
-func (s *Server) handleState(w http.ResponseWriter, _ *http.Request, _ Token) {
+func (s *Server) handleState(w http.ResponseWriter, _ *http.Request, tk Token) {
 	st, err := s.st.QueryState()
 	if err != nil {
 		s.internal(w, err)
@@ -315,6 +315,10 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request, _ Token) {
 	if err != nil {
 		s.internal(w, err)
 		return
+	}
+	if o := body.ScheduleOverride; o != nil {
+		v := o.forCaller(tk)
+		body.ScheduleOverride = &v
 	}
 	writeJSON(w, http.StatusOK, body)
 }

@@ -199,6 +199,10 @@ func TestNEMWebLatestNoNewReport(t *testing.T) {
 const (
 	vic1      = "VIC1"
 	keyActive = "active"
+	// the fake's token, and the calls a tick makes.
+	testToken         = "tok"
+	callState         = "GET /api/v1/state"
+	callStateAndClear = callState + ", DELETE /api/v1/schedule/override"
 )
 
 var testPolicy = Policy{
@@ -257,19 +261,22 @@ type fixedPrice struct{ p Price }
 func (f fixedPrice) Latest(context.Context, string) (Price, error) { return f.p, nil }
 
 // fakeFoxess is a foxess-local stand-in: it records each call and the
-// notices, and reports an override held by holder ("" = none).
+// notices, and reports an override held by holder ("" = none); yours
+// is the override's "yours" field (nil: left out, as before
+// foxess-local reported it).
 type fakeFoxess struct {
 	t       *testing.T
 	mu      sync.Mutex
 	calls   []string
 	notices []map[string]any
 	holder  string
+	yours   *bool
 }
 
 func (f *fakeFoxess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if r.Header.Get("Authorization") != "Bearer tok" {
+	if r.Header.Get("Authorization") != "Bearer "+testToken {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -278,11 +285,7 @@ func (f *fakeFoxess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
 	switch r.URL.Path {
 	case "/api/v1/state":
-		ov := map[string]any{keyActive: false}
-		if f.holder != "" {
-			ov = map[string]any{keyActive: true, "holder": f.holder, "until": time.Now().Add(time.Hour), "since": time.Now().Add(-time.Hour)}
-		}
-		if err := json.NewEncoder(w).Encode(map[string]any{"online": true, "battery": map[string]any{"soc_pct": 80}, "schedule_override": ov}); err != nil {
+		if err := json.NewEncoder(w).Encode(map[string]any{"online": true, "battery": map[string]any{"soc_pct": 80}, "schedule_override": f.override()}); err != nil {
 			f.t.Error(err)
 		}
 	case "/api/v1/schedule/override":
@@ -298,6 +301,18 @@ func (f *fakeFoxess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.notices = append(f.notices, body)
 		w.WriteHeader(http.StatusAccepted)
 	}
+}
+
+// override is the /state override the fake reports.
+func (f *fakeFoxess) override() map[string]any {
+	if f.holder == "" {
+		return map[string]any{keyActive: false}
+	}
+	ov := map[string]any{keyActive: true, "holder": f.holder, "until": time.Now().Add(time.Hour), "since": time.Now().Add(-time.Hour)}
+	if f.yours != nil {
+		ov["yours"] = *f.yours
+	}
+	return ov
 }
 
 // take returns the calls and notices so far and resets them, with the
@@ -321,7 +336,7 @@ func TestTickStartsAndNotifies(t *testing.T) {
 	now := time.Now()
 	s := &sidecar{
 		cfg: config{name: sidecarName, region: vic1, powerW: 5000, policy: testPolicy},
-		api: &Client{Base: srv.URL, Token: "tok", Client: srv.Client()},
+		api: &Client{Base: srv.URL, Token: testToken, Client: srv.Client()},
 		src: fixedPrice{Price{Region: vic1, RRP: 2000, At: now}},
 	}
 	s.tick(context.Background(), now)
@@ -334,12 +349,12 @@ func TestTickStartsAndNotifies(t *testing.T) {
 		t.Fatalf("start notice: %v", notices)
 	}
 	s.tick(context.Background(), now)
-	if calls, _ := fake.take(sidecarName); calls != "GET /api/v1/state" {
+	if calls, _ := fake.take(sidecarName); calls != callState {
 		t.Fatalf("another holder: %v", calls)
 	}
 	s.src = fixedPrice{Price{Region: vic1, RRP: 50, At: now}}
 	s.tick(context.Background(), now)
-	if calls, notices := fake.take(""); calls != "GET /api/v1/state, DELETE /api/v1/schedule/override" || len(notices) != 0 {
+	if calls, notices := fake.take(""); calls != callStateAndClear || len(notices) != 0 {
 		t.Fatalf("stop: %s, notices %v", calls, notices)
 	}
 }
@@ -352,5 +367,55 @@ func TestNextTick(t *testing.T) {
 	}
 	if d := nextTick(now.Add(-100*time.Second), 40*time.Second); d != 20*time.Second {
 		t.Fatalf("%v", d)
+	}
+}
+
+// TestTickKnowsItsOwnOverride: foxess-local's "yours" says whose the
+// override is, whatever the token's name; a foxess-local too old to say
+// falls back to -name. On the stick (2026-12-22) the token was "aemo"
+// and -name the default: the sidecar left its own discharge running 25
+// minutes after the price fell.
+func TestTickKnowsItsOwnOverride(t *testing.T) {
+	yes, no := true, false
+	for _, c := range []struct {
+		name   string
+		holder string
+		yours  *bool
+		want   string
+	}{
+		{"yours, another name", "aemo", &yes, callStateAndClear},
+		{"not yours, same name", sidecarName, &no, callState},
+		{"old server, same name", sidecarName, nil, callStateAndClear},
+		{"old server, another name", "aemo", nil, callState},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake := &fakeFoxess{t: t, holder: c.holder, yours: c.yours}
+			srv := httptest.NewServer(fake)
+			defer srv.Close()
+			now := time.Now()
+			s := &sidecar{
+				cfg: config{name: sidecarName, region: vic1, powerW: 5000, policy: testPolicy},
+				api: &Client{Base: srv.URL, Token: testToken, Client: srv.Client()},
+				src: fixedPrice{Price{Region: vic1, RRP: 50, At: now}},
+			}
+			s.tick(context.Background(), now)
+			if calls, _ := fake.take(""); calls != c.want {
+				t.Fatalf("calls: %s, want %s", calls, c.want)
+			}
+		})
+	}
+}
+
+// TestDefaultPower: a spike discharges at the most foxess-local allows
+// (10500 W), so it never cuts down the owner's own force window (on the
+// stick, 2026-12-22, 5000 W replaced a 10500 W window mid-spike). The
+// export limit still caps what reaches the grid.
+func TestDefaultPower(t *testing.T) {
+	c, err := parseFlags(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.powerW != 10500 {
+		t.Fatalf("default power %d W", c.powerW)
 	}
 }

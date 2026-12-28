@@ -101,9 +101,9 @@ func (h *handle) readyChecks() []api.Check {
 	if noInverter(gateEnvPath) {
 		gate = gateIdleCheck()
 	}
-	return []api.Check{
+	return append([]api.Check{
 		listenerCheck(h.cfg.Server.InverterListen, listening),
 		diskCheck(free, total, minFreeBytes(h.cfg), err),
 		gate,
-	}
+	}, h.gateFilesLine()...)
 }

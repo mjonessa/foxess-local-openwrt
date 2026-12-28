@@ -34,7 +34,7 @@ func TestOpenWrtScriptsParse(t *testing.T) {
 // from deploy/ is in the repository.
 func TestOpenWrtInstallerInstallsWhatExists(t *testing.T) {
 	for _, f := range []string{
-		"apply-gate.sh", "check-gate.sh", "upgrade-guard.sh", "gate.nft",
+		"apply-gate.sh", "check-gate.sh", "upgrade-guard.sh", "gate.nft", "gate-revision",
 		"openwrt/run.sh", "openwrt/foxess-local.capabilities.json",
 		"openwrt/foxess-local.init", "openwrt/foxess-gate.init", "openwrt/foxess-gate-early.init",
 		filepath.Join("..", "config.example.toml"),
@@ -82,6 +82,14 @@ func TestOpenWrtPaths(t *testing.T) {
 	if nft := read("gate.nft"); !strings.Contains(nft, "ether saddr @INVERTER_MAC@ udp sport 68 udp dport 67") ||
 		!strings.Contains(nft, "ip saddr @INVERTER_IP@ udp sport 68 udp dport 67") {
 		t.Error("gate.nft must accept the inverter's DHCP to this machine (by MAC for discovers, by IP for renewals)")
+	}
+	// without the stamp the app warns forever that the gate files are old
+	if !strings.Contains(inst, `put "$DEPLOY/gate-revision" "$LIB/gate-revision" 0644`) {
+		t.Error("the installer does not stamp the gate revision")
+	}
+	// a restart's stop leaves the inverter unfiltered for a moment
+	if strings.Contains(inst, "/etc/init.d/foxess-gate restart") {
+		t.Error("the installer must start (atomically re-apply) the gate, never restart it")
 	}
 	if !strings.Contains(app, "respawn 3600 5 0") {
 		t.Error("procd must never stop respawning: the upgrade guard counts failed starts")

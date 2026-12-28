@@ -19,6 +19,13 @@ func WithReadyChecks(f func() []Check) ServerOption {
 	return func(s *Server) { s.readyChecks = f }
 }
 
+// WithHostSetupChecks adds the host's own lines to the setup checklist
+// (the gate files' revision): the web UI shows the checklist, not
+// readiness.
+func WithHostSetupChecks(f func() []Check) ServerOption {
+	return func(s *Server) { s.hostSetupChecks = f }
+}
+
 // WithNoInverter tells the server whether the host was installed without
 // an inverter address (installer --no-inverter, D-031): until one is
 // set, "not connected" is expected, a warning rather than a failure.

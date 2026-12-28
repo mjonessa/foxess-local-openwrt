@@ -200,7 +200,7 @@ func def007Round(t *testing.T, cfg *config.Config, pcfg *pconfig.Config, src, ds
 	// against already-closed stores.
 	p, err := prox.New(pcfg)
 	require.NoError(t, err)
-	h, err := run(cfg, withProx(p))
+	h, err := run(cfg, withProx(p), withGateLib(t.TempDir()))
 	require.NoError(t, err)
 	rctx, rcancel := context.WithCancel(context.Background())
 	h.Start(rctx)

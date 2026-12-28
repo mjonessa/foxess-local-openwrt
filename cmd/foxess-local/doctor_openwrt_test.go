@@ -98,3 +98,17 @@ func TestDoctorOpenWrtNotInstalled(t *testing.T) {
 		t.Errorf("unexpected output:\n%s", s)
 	}
 }
+
+// TestOpenWrtGateHints: the gate-files and gate-status fixes name the
+// OpenWrt installer and tools, not systemd's.
+func TestOpenWrtGateHints(t *testing.T) {
+	h := platform.For(platform.OpenWrt)
+	for _, s := range []string{gateFilesFixFor(platform.OpenWrt, "v1.2.3"), h.GateBootLogs, h.GateLogs, h.RestartGate} {
+		if s == "" || strings.Contains(s, "systemctl") || strings.Contains(s, "journalctl") || strings.Contains(s, " installer.sh") {
+			t.Errorf("not an OpenWrt hint: %q", s)
+		}
+	}
+	if s := gateFilesFixFor(platform.Systemd, "v1.2.3"); !strings.Contains(s, "sudo bash installer.sh install") {
+		t.Errorf("systemd fix changed: %q", s)
+	}
+}

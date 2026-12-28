@@ -27,7 +27,7 @@ emit() {
 # a truncated (and possibly still executable) installer behind.
 for src in deploy/apply-gate.sh deploy/check-gate.sh deploy/inventory-gate.sh \
 	deploy/rollback.sh deploy/upgrade-guard.sh deploy/gate.nft deploy/foxess-gate.service deploy/foxess-gate-early.service \
-	deploy/foxess-gate-check.service deploy/foxess-gate-check.timer \
+	deploy/foxess-gate-check.service deploy/foxess-gate-check.timer deploy/gate-revision \
 	deploy/foxess-local.service config.example.toml; do
 	[ -f "$REPO_DIR/$src" ] || {
 		echo "gen-installer: missing source: $src" >&2
@@ -330,7 +330,7 @@ if [ "$CMD" = uninstall ]; then
 		/etc/systemd/system/foxess-gate-check.service /etc/systemd/system/foxess-gate-check.timer
 	rm -f /usr/local/lib/foxess-local/apply-gate.sh /usr/local/lib/foxess-local/check-gate.sh \
 		/usr/local/lib/foxess-local/inventory-gate.sh /usr/local/lib/foxess-local/rollback.sh \
-		/usr/local/lib/foxess-local/upgrade-guard.sh
+		/usr/local/lib/foxess-local/upgrade-guard.sh /usr/local/lib/foxess-local/gate-revision
 	rmdir /usr/local/lib/foxess-local 2>/dev/null || true
 	systemctl daemon-reload
 	if command -v semanage >/dev/null 2>&1; then # the install's SELinux rules
@@ -457,6 +457,9 @@ emit deploy/foxess-gate.service       /etc/systemd/system/foxess-gate.service   
 emit deploy/foxess-gate-early.service /etc/systemd/system/foxess-gate-early.service 0644 root
 emit deploy/foxess-gate-check.service /etc/systemd/system/foxess-gate-check.service 0644 root
 emit deploy/foxess-gate-check.timer   /etc/systemd/system/foxess-gate-check.timer   0644 root
+# the revision of the gate files just written: the app asks for a
+# re-run of the installer when it expects a newer one
+emit deploy/gate-revision      /usr/local/lib/foxess-local/gate-revision      0644 root
 cat <<'GATEENV'
 	if [ -f /etc/foxess-local/gate.env ]; then
 		say "keeping the existing /etc/foxess-local/gate.env"
@@ -557,8 +560,12 @@ GATE_ON="$GATE"
 [ -z "$GATE" ] || [ -n "$(gate_inverter_ip)" ] || GATE_ON=""
 if [ -n "$ENABLE" ]; then
 	if [ -n "$GATE_ON" ]; then
-		systemctl enable foxess-gate-early.service
-		systemctl enable --now foxess-gate.service foxess-gate-check.timer
+		systemctl enable foxess-gate-early.service foxess-gate.service foxess-gate-check.timer
+		# a re-run's new gate files and gate.env take effect now: reload
+		# (the atomic `up`) a running gate, start a stopped one. Never a
+		# restart: its stop is `down`, an unfiltered moment.
+		systemctl reload-or-restart foxess-gate.service
+		systemctl start foxess-gate-check.timer
 	elif [ -n "$GATE" ]; then
 		say "the gate is installed but off: no inverter address yet"
 	fi

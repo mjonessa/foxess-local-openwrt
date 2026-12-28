@@ -1415,8 +1415,11 @@ paths:
         back, gate rule loss, upgrade rolled back (critical; "back
         online" and "grid back" are info); alerts
         (failed commands and schedules, a write refused by the hourly
-        budget, low disk), maintenance-window and forward-mode changes
-        (warning; ntfy priority high). "Back online" is info (ntfy
+        budget, low disk), the gate not applied (the boot-time drop
+        still blocking the inverter), gate files older than the
+        running version expects (once per revision: re-run the
+        installer), maintenance-window and
+        forward-mode changes (warning; ntfy priority high). "Back online" is info (ntfy
         default). The webhook receives JSON `{source, event, severity,
         title, message, ts}`; ntfy a text body with `Title`, `Priority`
         and `Tags` headers. A repeat of the same notice within 15 minutes
@@ -1460,9 +1463,11 @@ paths:
       description: |
         What the setup wizard shows: whether setup was completed, and a
         checklist (`inverter_connected`, `identified`, `verified`,
-        `clock`, `clock_keeping`, `battery_capacity`), each `ok`, `warn`, `fail` or
-        `pending` with a human-readable `detail` and, when not ok, a
-        `fix`. `battery.modules` is the module count from the inverter's
+        `clock`, `clock_keeping`, `battery_capacity`, and `gate_files` on a
+        host with the egress gate installed: `warn` when the installed gate
+        files are older than this version's and the installer needs a
+        re-run), each `ok`, `warn`, `fail` or `pending` with a
+        human-readable `detail` and, when not ok, a `fix`. `battery.modules` is the module count from the inverter's
         battery snapshot, to suggest a capacity (modules × kWh per module).
       x-required-role: installer
       responses:
@@ -2462,7 +2467,7 @@ components:
             type: object
             required: [id, title, status]
             properties:
-              id: { type: string, description: 'listener, disk, gate, inverter_connected, store, clock, clock_keeping' }
+              id: { type: string, description: 'listener, disk, gate, gate_files, inverter_connected, store, clock, clock_keeping' }
               title: { type: string }
               status: { type: string, enum: [ok, pending, warn, fail] }
               detail: { type: string, description: With a token only. }
@@ -2957,6 +2962,12 @@ components:
         holder:
           type: string
           description: The name of the token that holds it.
+        yours:
+          type: boolean
+          description: |
+            True when the caller's token holds it (`GET /state`, `GET` and
+            `PUT /schedule/override`). A sidecar uses it to tell its own
+            override from another's, without knowing its token's name.
         group:
           type: integer
           minimum: 1
@@ -3474,7 +3485,7 @@ components:
             type: object
             required: [id, title, status, detail]
             properties:
-              id: { type: string, enum: [inverter_connected, identified, verified, clock, clock_keeping, battery_capacity] }
+              id: { type: string, enum: [inverter_connected, identified, verified, clock, clock_keeping, battery_capacity, gate_files] }
               title: { type: string }
               status: { type: string, enum: [ok, warn, fail, pending] }
               detail: { type: string }
@@ -3693,7 +3704,7 @@ components:
       properties:
         type:
           type: string
-          enum: [forward-mode-changed, maintenance-opened, maintenance-extended, maintenance-expired, maintenance-closed, alert, gate-rule-loss, upgrade-rolled-back, grid-lost, grid-restored, unclean-restart, battery-low, battery-forecast-low, counter-reset, firmware-task, firmware-saved, firmware-download-failed, schedule-override-started, schedule-override-ended, notice]
+          enum: [forward-mode-changed, maintenance-opened, maintenance-extended, maintenance-expired, maintenance-closed, alert, gate-rule-loss, gate-not-applied, gate-files-outdated, upgrade-rolled-back, grid-lost, grid-restored, unclean-restart, battery-low, battery-forecast-low, counter-reset, firmware-task, firmware-saved, firmware-download-failed, schedule-override-started, schedule-override-ended, notice]
         detail:
           type: string
     ResyncEvent:

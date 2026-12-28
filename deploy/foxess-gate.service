@@ -1,9 +1,11 @@
 [Unit]
 Description=Foxess egress gate (nftables default-deny)
-# apply-gate.sh needs the LAN route (ip -4 route get) to compute the
-# tproxy target — order after the network is actually up .
-Wants=network-online.target
-After=network-online.target
+# Needs no network: the tproxy target is the port alone (DEF-012 — at
+# the network-online target the OpenStick had no address for another 45 s,
+# and the route lookup the gate used then failed). It replaces the
+# boot-time drop, and comes after a distribution ruleset that may begin
+# "flush ruleset".
+After=foxess-gate-early.service nftables.service
 
 [Service]
 Type=oneshot
@@ -12,6 +14,10 @@ RemainAfterExit=yes
 # rather than failed; nothing to gate
 ExecCondition=/usr/local/lib/foxess-local/apply-gate.sh configured
 ExecStart=/usr/local/lib/foxess-local/apply-gate.sh up
+# reload re-applies (the installer's re-run): `up` replaces the gate in
+# one atomic transaction, where a restart's stop (`down`) would leave
+# the inverter unfiltered for a moment
+ExecReload=/usr/local/lib/foxess-local/apply-gate.sh up
 ExecStop=/usr/local/lib/foxess-local/apply-gate.sh down
 
 [Install]

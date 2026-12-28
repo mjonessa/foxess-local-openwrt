@@ -20,11 +20,14 @@ type Client struct {
 
 // Override is the API's ScheduleOverride (the fields used here).
 type Override struct {
-	Active bool      `json:"active"`
-	Holder string    `json:"holder"`
-	Mode   string    `json:"mode"`
-	Since  time.Time `json:"since"`
-	Until  time.Time `json:"until"`
+	Active bool   `json:"active"`
+	Holder string `json:"holder"`
+	// Yours: this sidecar's token holds it (nil: a foxess-local too old
+	// to say; then the holder's name is compared with -name).
+	Yours *bool     `json:"yours"`
+	Mode  string    `json:"mode"`
+	Since time.Time `json:"since"`
+	Until time.Time `json:"until"`
 }
 
 // State is the part of GET /state used here.

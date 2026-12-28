@@ -2,7 +2,7 @@
 // depends on the retention. Messages (frames) are kept retention.raw_hours
 // after their connection closed; events are kept longer.
 //
-// - The diagnostic bundle holds messages and registers only: a period
+// - The device summary holds messages and registers only: a period
 //   longer than the retention would promise messages that are gone, so
 //   it is not offered.
 // - A problem report also carries the events, which a longer period

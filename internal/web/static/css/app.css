@@ -1645,6 +1645,18 @@ a.badge { text-decoration: none; &:hover { text-decoration: underline; } }
 /* the dashboard's freshness line never splits ("updated 0 s ago") */
 #now-age { white-space: nowrap; }
 
+/* Help page: colour separates the two downloads — amber for a problem, green for a routine summary. */
+.report {
+  border-left: 3px solid var(--warn);
+  background: color-mix(in oklab, var(--warn) 7%, var(--panel));
+  h3 { color: var(--warn); }
+}
+.summary {
+  border-left: 3px solid var(--ok);
+  background: color-mix(in oklab, var(--ok) 7%, var(--panel));
+  h3 { color: var(--ok); }
+}
+
 /* the problem report page (F8) */
 .report {
   label { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.4rem 0; font-size: 0.85rem; color: var(--muted); }

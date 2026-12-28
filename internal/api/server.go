@@ -121,6 +121,8 @@ func (i ServerInfo) capacityWh() int { return i.values().CapacityWh }
 type Server struct {
 	// readyChecks are the host's own readiness checks (WithReadyChecks).
 	readyChecks func() []Check
+	// hostSetupChecks are the host's own setup-checklist lines (WithHostSetupChecks)
+	hostSetupChecks func() []Check
 	// noInverter reports an install without an inverter address
 	// (WithNoInverter).
 	noInverter func() bool
