@@ -1,8 +1,8 @@
 # OpenStick appliance and setup wizard
 
-**Status: draft, proposed 2026-11-23.** Phase-1 decisions made by the
-owner on 2026-11-24 (see Decisions). The remaining open questions are
-at the end. Nothing here is implemented.
+**Status: accepted and shipped.** Phase-1 decisions made by the
+owner on 2026-11-24 (see Decisions). The wizard ships as
+`foxess-wizard` in each release (`deploy/release.sh`).
 
 An OpenStick (a UZ801-class MSM8916 USB stick, `provision-openstick.sh`)
 is a cheap gateway that does one thing. Today it still takes SSH,
@@ -148,7 +148,7 @@ Further facts:
   (readiness: listener, inverter connected and fresh, store). Its
   binary is owned by `foxess` and replaces itself on upgrade (D-023).
 
-## D-031 (proposed): an appliance wizard, separate from foxess-local
+## D-038 (accepted): an appliance wizard, separate from foxess-local
 
 ### The wizard is its own program, run as root
 

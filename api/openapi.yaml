@@ -2500,6 +2500,9 @@ components:
       properties:
         sn:
           type: string
+          description: >-
+            Empty for a request without a token: it identifies the
+            installation.
         model:
           type: string
           examples: [KH10]

@@ -1,5 +1,8 @@
 /foxess-local
 /installer.sh
+/foxess-wizard
+/flakehunt
+/local.mk
 cmd/foxess-local/foxess-local
 bin/
 /config.toml

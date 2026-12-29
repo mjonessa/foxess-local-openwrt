@@ -70,12 +70,15 @@ log "building three signed releases with a throwaway key"
 SRC="$WORK/src"
 mkdir -p "$SRC"
 (cd "$ROOT" && git ls-files -co --exclude-standard -z | xargs -0 cp --parents -t "$SRC")
-minisign -G -W -p "$WORK/key.pub" -s "$WORK/key.sec" >/dev/null
+# an Ed25519 key, like the real one: minisign 2 needs -E for it, older
+# versions know no other kind (and no -E)
+minisign -G -E -W -p "$WORK/key.pub" -s "$WORK/key.sec" >/dev/null 2>&1 ||
+	minisign -G -W -p "$WORK/key.pub" -s "$WORK/key.sec" >/dev/null
 cp "$WORK/key.pub" "$SRC/deploy/release-key.pub"
 build() { # build TAG
 	(cd "$SRC" && ARCHES=amd64 deploy/release.sh "$1" "$REPO" "$WORK/$1" >/dev/null)
 	minisign -S -s "$WORK/key.sec" -m "$WORK/$1/SHA256SUMS" -x "$WORK/$1/SHA256SUMS.minisig" -t "foxess-local $1" >/dev/null
-	minisign -V -p "$WORK/key.pub" -m "$WORK/$1/SHA256SUMS" >/dev/null || fail "$1: minisign rejects the signature"
+	minisign -V -p "$WORK/key.pub" -m "$WORK/$1/SHA256SUMS" -x "$WORK/$1/SHA256SUMS.minisig" >/dev/null || fail "$1: minisign rejects the signature"
 	"$WORK/$1/foxess-local_linux_amd64" verify-release "$WORK/$1" >/dev/null || fail "$1: verify-release"
 	[ "$("$WORK/$1/foxess-local_linux_amd64" version)" = "$1" ] || fail "$1: version stamp"
 }

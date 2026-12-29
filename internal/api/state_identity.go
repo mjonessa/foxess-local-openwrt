@@ -11,6 +11,8 @@ import (
 // Identity is the spec's Identity schema (design D-020): who the
 // inverter says it is, and whether that is a verified profile.
 type Identity struct {
+	// SN is empty for a request without a token: it identifies the
+	// installation, and the vendor's portal knows it.
 	SN       string            `json:"sn"`
 	Model    string            `json:"model"`
 	Firmware identity.Firmware `json:"firmware"`
@@ -24,6 +26,12 @@ type Identity struct {
 	// (verified / untested / unmapped / not_supported; unmapped while
 	// no layout is established) — the UI's "not available here".
 	Writes map[string]string `json:"writes"`
+}
+
+// withoutSerial is the state for a request without a token.
+func (st State) withoutSerial() State {
+	st.Identity.SN = ""
+	return st
 }
 
 // writeFeatures are the features the API can write.

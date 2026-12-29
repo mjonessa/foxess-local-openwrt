@@ -41,7 +41,7 @@ jobs:
 
           With minisign (INSTALL.md, step 2) and this release's signing key:
 
-              minisign -Vm SHA256SUMS -P ${key}
+              minisign -Vm SHA256SUMS -x SHA256SUMS.minisig -P ${key}
               sha256sum -c --ignore-missing SHA256SUMS
 
           <!-- owner: rebuild and compare (make release), sign (make sign), upload SHA256SUMS.minisig, edit the notes, publish -->

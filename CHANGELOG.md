@@ -20,6 +20,43 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+### Changed
+
+- The gate no longer lets the inverter reach time servers (NTP) or this
+  machine's DNS resolver. The inverter needs neither, and each was a way
+  out of the gate. `ALLOW_NTP=1` or `ALLOW_DNS=1` in
+  `/etc/foxess-local/gate.env` brings one back. Existing installs get
+  this, and the gate rule below, by re-running the installer: the app
+  shows a "Gate files" warning until then.
+- The readiness line and `doctor` warn when the gate knows the inverter
+  by its address only (no MAC address): it then does not follow a
+  changed address and does not filter IPv6.
+
+### Fixed
+
+- Stopping the service now ends its background work and running
+  commands before the database closes: a stop at the wrong moment could
+  crash instead.
+- The service restarts by itself when its web server stops or when it is
+  stuck. Before, it could stay up without answering. The second needs
+  one installer re-run, for the updated service file.
+- Memory no longer grows with every closed connection and every failed
+  poll. Failed commands stay listed, the newest 256 of them. The
+  service is also limited to 60% of the machine's memory.
+
+### Security
+
+- Another device on your network can no longer pose as the inverter by
+  connecting to the inverter port (14431) on this machine. It could take
+  over the session, receive every command and feed in false readings.
+  The app refuses connections that did not come through the gate, and
+  the gate drops them.
+- `full` mode checks the exact shape of each cloud frame, not only how
+  it starts. A firmware push whose identifier looked like a settings
+  write could pass without a maintenance window.
+- Frames the policy blocks no longer influence how this app addresses
+  its own writes to the inverter.
+
 ## [v0.11.0] - 2026-12-27
 
 ### Added

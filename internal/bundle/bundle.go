@@ -53,6 +53,8 @@ type Input struct {
 	// report.json carries it with Events (recent problem events).
 	Report *Report
 	Events []store.AuditEvent
+	// TokenNames are the API tokens' names, removed from the events.
+	TokenNames []string
 	// Scan is the last read-only device scan (register-scan.jsonl).
 	Scan []devscan.Result
 	// RawHours is the frame retention (retention.raw_hours): frames are
@@ -88,10 +90,10 @@ func regBytes(vals []uint16) []byte {
 
 // addReportFiles adds a problem report's files: report.json (with a
 // report) and register-scan.jsonl (with a scan).
-func addReportFiles(files map[string][]byte, in Input, ids []string, conns map[string]string) error {
+func addReportFiles(files map[string][]byte, in Input, ids []string, conns map[string]string, shift time.Duration) error {
 	var err error
 	if in.Report != nil {
-		if files["report.json"], err = reportJSON(in, ids, conns); err != nil {
+		if files["report.json"], err = reportJSON(in, ids, conns, shift); err != nil {
 			return err
 		}
 	}
@@ -134,11 +136,9 @@ type reportEvent struct {
 	Detail  string `json:"detail"`
 }
 
-// connIDPattern matches a connection ID (ms timestamp + sequence); a
-// token name follows " by " at the end of an audit detail.
+// connIDPattern matches a connection ID (ms timestamp + sequence).
 var (
 	connIDPattern = regexp.MustCompile(`\b\d{13}-\d+\b`)
-	byTokenSuffix = regexp.MustCompile(` by [^ ]+$`)
 	ipv4Pattern   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 )
 
@@ -147,7 +147,7 @@ var (
 var networkKinds = map[string]bool{
 	"flow-open": true, "flow-close": true, "serve": true, "tls": true, "reconnect": true,
 	"ack-error": true, "inject-error": true, "cloud-drop": true,
-	"upstream-fail": true, "tls-alert": true,
+	"upstream-fail": true, "tls-alert": true, "flow-refused": true,
 }
 
 // lanNames replaces LAN addresses (private, loopback, link-local IPv4)
@@ -156,31 +156,40 @@ var networkKinds = map[string]bool{
 type lanNames map[netip.Addr]string
 
 func (l lanNames) redact(s string) string {
-	return ipv4Pattern.ReplaceAllStringFunc(s, func(m string) string {
+	return ipv4Pattern.ReplaceAllStringFunc(l.redactIPv6(s), func(m string) string {
 		a, err := netip.ParseAddr(m)
 		if err != nil || (!a.IsPrivate() && !a.IsLoopback() && !a.IsLinkLocalUnicast()) {
 			return m
 		}
-		n, ok := l[a]
-		if !ok {
-			n = fmt.Sprintf("lan-%d", len(l)+1)
-			l[a] = n
-		}
-		return n
+		return l.name(a)
 	})
+}
+
+// name is a's placeholder.
+func (l lanNames) name(a netip.Addr) string {
+	n, ok := l[a]
+	if !ok {
+		n = fmt.Sprintf("lan-%d", len(l)+1)
+		l[a] = n
+	}
+	return n
 }
 
 // reportJSON builds report.json: identifiers pseudonymised everywhere
 // (the description included), connection IDs renumbered with the frame
 // log's numbering, token names dropped, times relative to the report.
-func reportJSON(in Input, ids []string, conns map[string]string) ([]byte, error) {
+func reportJSON(in Input, ids []string, conns map[string]string, shift time.Duration) ([]byte, error) {
 	out := struct {
 		Report
 		Events []reportEvent `json:"events"`
 	}{Report: *in.Report, Events: []reportEvent{}}
 	lan := lanNames{}
+	var names []*regexp.Regexp
+	for _, n := range tokenNames(in) {
+		names = append(names, namePattern(n))
+	}
 	for _, e := range in.Events {
-		d := connIDPattern.ReplaceAllStringFunc(e.Detail, func(id string) string {
+		d := connIDPattern.ReplaceAllStringFunc(withoutActor(e, names), func(id string) string {
 			if c, ok := conns[id]; ok {
 				return c
 			}
@@ -188,14 +197,14 @@ func reportJSON(in Input, ids []string, conns map[string]string) ([]byte, error)
 			conns[id] = c
 			return c
 		})
-		if !networkKinds[e.Kind] {
-			d = byTokenSuffix.ReplaceAllString(d, " by a token")
-		}
-		d = lan.redact(d)
+		d = lan.redact(shiftDates(d, shift))
 		out.Events = append(out.Events, reportEvent{
 			BeforeS: int(in.Now.Sub(e.TS).Round(time.Second) / time.Second),
 			Kind:    e.Kind, Detail: d,
 		})
+	}
+	if err := scanEvents(out.Events, names); err != nil {
+		return nil, err
 	}
 	out.Description = lan.redact(out.Description)
 	b, err := json.MarshalIndent(out, "", " ")
@@ -320,7 +329,7 @@ func Build(w io.Writer, in Input) (Manifest, error) {
 		return Manifest{}, err
 	}
 	files["registers.csv"] = registersCSV(in.Registers)
-	if err := addReportFiles(files, in, ids, conns); err != nil {
+	if err := addReportFiles(files, in, ids, conns, shift); err != nil {
 		return Manifest{}, err
 	}
 	if err := scan(files, ids); err != nil {

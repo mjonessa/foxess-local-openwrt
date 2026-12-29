@@ -26,6 +26,8 @@ const gateFilesAnnounced = "notify.gate_files_announced"
 var gateRevisionWhy = map[int]string{
 	1: "the gate now loads at boot before the network has an address (older files failed there and cut the inverter off " +
 		"for about 5 minutes after every power cut, DEF-012), and a re-run of the installer re-applies the gate at once",
+	2: "the gate now drops connections other machines make straight to the inverter port, and the inverter's own DNS and " +
+		"NTP, which it does not need (ALLOW_DNS=1 or ALLOW_NTP=1 in gate.env brings them back)",
 }
 
 // installedGateRevision reads the installer's stamp: 0 when it is

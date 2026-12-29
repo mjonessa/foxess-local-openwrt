@@ -19,9 +19,16 @@
 # 10/minute with prefix "foxess-gate: "):
 #   TCP 14431 -> TPROXY to the local listener :@TPROXY_PORT@ (the address of
 #     the interface it came in on; GATEWAY_IP, when set, names one)
-#   UDP/TCP 53 -> local resolver (observation only — the inverter dials
-#               raw IPs)
-#   UDP 123    -> NTP
+# and only when gate.env asks for it (each is a way out of the gate, and
+# the inverter needs neither: it dials raw IPs and gets its time over
+# the cloud channel):
+#   UDP/TCP 53 -> this machine's resolver: ALLOW_DNS=1
+#   UDP 123    -> any time server (NTP): ALLOW_NTP=1
+# apply-gate.sh keeps the lines marked for them, or drops those lines.
+#
+# The listener takes redirected connections only: any other machine that
+# dials :@TPROXY_PORT@ here directly is dropped (it could pose as the
+# inverter). Local processes (lo) are left to the app, which refuses them.
 #
 # IPv6: the dongle shows no IPv6 address (the gateway host's neighbour table,
 # 2026-11-17). foxess_gate6 drops anything the dongle would route through
@@ -39,10 +46,12 @@ table ip foxess_gate {
 	chain input_deny {
 		type filter hook input priority filter
 		meta mark 0x1 accept
-		ip saddr @INVERTER_IP@ udp dport 53 counter accept
-		ip saddr @INVERTER_IP@ tcp dport 53 counter accept
-		ether saddr @INVERTER_MAC@ udp dport 53 counter accept
-		ether saddr @INVERTER_MAC@ tcp dport 53 counter accept
+		iifname != "lo" tcp dport @TPROXY_PORT@ limit rate 10/minute log prefix "foxess-gate: drop-direct "
+		iifname != "lo" tcp dport @TPROXY_PORT@ counter drop
+		@IF_DNS@ip saddr @INVERTER_IP@ udp dport 53 counter accept
+		@IF_DNS@ip saddr @INVERTER_IP@ tcp dport 53 counter accept
+		@IF_DNS@ether saddr @INVERTER_MAC@ udp dport 53 counter accept
+		@IF_DNS@ether saddr @INVERTER_MAC@ tcp dport 53 counter accept
 		ip saddr @INVERTER_IP@ limit rate 10/minute log prefix "foxess-gate: drop-in "
 		ip saddr @INVERTER_IP@ counter drop
 		ether saddr @INVERTER_MAC@ limit rate 10/minute log prefix "foxess-gate: drop-in "
@@ -51,8 +60,8 @@ table ip foxess_gate {
 
 	chain forward_deny {
 		type filter hook forward priority filter
-		ip saddr @INVERTER_IP@ udp dport 123 counter accept
-		ether saddr @INVERTER_MAC@ udp dport 123 counter accept
+		@IF_NTP@ip saddr @INVERTER_IP@ udp dport 123 counter accept
+		@IF_NTP@ether saddr @INVERTER_MAC@ udp dport 123 counter accept
 		ip saddr @INVERTER_IP@ limit rate 10/minute log prefix "foxess-gate: drop-fwd "
 		ip saddr @INVERTER_IP@ counter drop
 		ether saddr @INVERTER_MAC@ limit rate 10/minute log prefix "foxess-gate: drop-fwd "

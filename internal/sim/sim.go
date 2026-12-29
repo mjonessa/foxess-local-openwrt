@@ -12,6 +12,7 @@ package sim
 
 import (
 	"context"
+	"crypto/md5" //nolint:gosec // G501: the cloud's login format, not a protection
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -44,6 +45,11 @@ type Config struct {
 	// 11 when zero — the soc/set docs).
 	MinSoc       int
 	MinSocOnGrid int
+	// OverrideHeld reports an active schedule override: schedule writes
+	// are then refused (nil: never held).
+	OverrideHeld func() bool
+	// Audit records a write and how it ended (nil: not recorded).
+	Audit func(summary string, res gateway.Result, waitErr error)
 }
 
 // Gateway is the narrow seam over *gateway.Gateway: sim submits exactly
@@ -197,7 +203,7 @@ func (s *Server) Handler() http.Handler {
 // its last-known data).
 func (s *Server) opAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !secretEqual(r.Header.Get("Token"), s.cfg.APIKey) && !secretEqual(r.Header.Get("Api_key"), s.cfg.APIKey) {
+		if !s.hasAPIKey(r) {
 			writeEnvelope(w, http.StatusUnauthorized, errEnvelope(errnoUnauthorized, "unauthorized"))
 			return
 		}
@@ -205,6 +211,14 @@ func (s *Server) opAuth(next http.HandlerFunc) http.HandlerFunc {
 		next(w, r)
 	}
 }
+
+// hasAPIKey: the request carries the API key in either header.
+func (s *Server) hasAPIKey(r *http.Request) bool {
+	return secretEqual(r.Header.Get("Token"), s.cfg.APIKey) || secretEqual(r.Header.Get("Api_key"), s.cfg.APIKey)
+}
+
+// maxLoginBody bounds the login body read before the caller is known.
+const maxLoginBody = 4096
 
 // dewAuth guards the /dew/v0 endpoints: the web-session token in the
 // "token" header or query. (Stricter than the reference simulator, which
@@ -340,9 +354,23 @@ func (s *Server) handleSocSet(w http.ResponseWriter, r *http.Request) {
 	writeEnvelope(w, http.StatusOK, okEnvelope(nil))
 }
 
-// handleLogin issues the static web token (LAN-bound; the credentials in
-// the body are ignored — reference-simulator shape).
-func (s *Server) handleLogin(w http.ResponseWriter, _ *http.Request) {
+// loginRequest is the part of the login body that is checked.
+type loginRequest struct {
+	Password string `json:"password"`
+}
+
+// handleLogin issues the web token to a caller that knows the API key:
+// in the key header, or as the password, plain or as the MD5 the real
+// cloud's web login sends (the user name is not checked).
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	defer drainBody(r)
+	var req loginRequest
+	_ = json.NewDecoder(io.LimitReader(r.Body, maxLoginBody)).Decode(&req) // unreadable: no password
+	sum := md5.Sum([]byte(s.cfg.APIKey))                                   //nolint:gosec // G401: the cloud's login format, not a protection
+	if !s.hasAPIKey(r) && !secretEqual(req.Password, s.cfg.APIKey) && !secretEqual(req.Password, hex.EncodeToString(sum[:])) {
+		writeEnvelope(w, http.StatusUnauthorized, errEnvelope(errnoUnauthorized, "unauthorized"))
+		return
+	}
 	writeEnvelope(w, http.StatusOK, okEnvelope(loginResult{Token: s.webToken()}))
 }
 

@@ -25,7 +25,7 @@ func WithHostSetupChecks(f func() []Check) ServerOption {
 }
 
 // WithNoInverter tells the server whether the host was installed without
-// an inverter address (installer --no-inverter, D-031): until one is
+// an inverter address (installer --no-inverter, D-038): until one is
 // set, "not connected" is expected, a warning rather than a failure.
 func WithNoInverter(f func() bool) ServerOption {
 	return func(s *Server) { s.noInverter = f }

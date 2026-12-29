@@ -118,6 +118,7 @@ func runCmd(args []string) int {
 	}
 	h.Start(ctx)
 	h.ServeHTTP()
+	h.startWatchdog()
 	// The inverter listener binds asynchronously (prox exposes no ready
 	// signal): its own "listening" log line is the readiness proof; a
 	// bind that does not clear within listenerBindWait is fatal (DEF-009).

@@ -1,4 +1,4 @@
-// Package state decides what the stick should be doing (design D-031,
+// Package state decides what the stick should be doing (design D-038,
 // "States" and "When the hotspot opens"). It is pure: each Step takes
 // an observation, with the time in it, and returns a decision. The
 // stick has no battery-backed clock, so the times are the process's

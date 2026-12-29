@@ -31,10 +31,11 @@ foxess_read: "Bearer fl_…"
 foxess_control: "Bearer fl_…"
 ```
 
-A token is shown once, when it is created. Without a token, the
-dashboard's data is readable by anyone on your network while
-**public read-only access** is on (the default); the sensors below send
-one anyway, so they keep working if you turn that off.
+A token is shown once, when it is created. New installs need one to read
+anything. While **public read-only access** is on (the default before
+v0.12), anyone on your network can read the dashboard's data without one,
+except the inverter's serial number. The foxess-control integration uses
+that number to recognise the inverter, so always give it a token.
 
 ## 2. Sensors
 

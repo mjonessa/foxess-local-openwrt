@@ -3,12 +3,16 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
 // ackRingCap bounds how many acked commands remain Wait-able after they
 // leave the in-flight slot (Pending drops them; Wait consumes them once).
 const ackRingCap = 256
+
+// staleCap bounds how many failed and expired commands stay visible.
+const staleCap = 256
 
 // Result is the terminal outcome of one command.
 type Result struct {
@@ -48,8 +52,12 @@ func (g *Gateway) Wait(ctx context.Context, id string) (Result, error) {
 		}
 		if terminal(rt.status) {
 			res := rt.result()
-			if fromRing {
-				g.dropAcked(id)
+			switch {
+			case fromRing:
+				g.acked = without(g.acked, rt)
+			case rt.cmd.Origin == OriginPoll:
+				// the poller retries on its next tick: nothing to show
+				g.stale = without(g.stale, rt)
 			}
 			g.mu.Unlock()
 			return res, nil
@@ -87,14 +95,33 @@ func (g *Gateway) findCommand(id string) (*rtCommand, bool) {
 	return nil, false
 }
 
-// dropAcked removes a consumed acked command from the ring.
-func (g *Gateway) dropAcked(id string) {
-	for i, rt := range g.acked {
-		if rt.id == id {
-			g.acked = append(g.acked[:i], g.acked[i+1:]...)
-			return
-		}
+// without removes a consumed command from a terminal set.
+func without(set []*rtCommand, rt *rtCommand) []*rtCommand {
+	if i := slices.Index(set, rt); i >= 0 {
+		return slices.Delete(set, i, i+1)
 	}
+	return set
+}
+
+// addStaleLocked keeps a failed or expired command visible, the newest
+// staleCap of them.
+func (g *Gateway) addStaleLocked(rt *rtCommand) {
+	g.stale = append(g.stale, rt)
+	if n := len(g.stale) - staleCap; n > 0 {
+		g.stale = slices.Delete(g.stale, 0, n)
+	}
+}
+
+// InFlight returns the ID of the command awaiting the inverter's answer
+// ("" when there is none).
+func (g *Gateway) InFlight() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.expireInFlightLocked()
+	if g.rt == nil {
+		return ""
+	}
+	return g.rt.id
 }
 
 // terminal reports the command's terminal lifecycle states.

@@ -17,6 +17,9 @@ enforces applies unchanged:
 - the **audit log**: every command appears under Activity with the
   token's name.
 
+One thing is left out, whatever the token: the inverter's serial number,
+since the assistant's provider sees every answer.
+
 ## Tools
 
 | Tool | Does | Role |

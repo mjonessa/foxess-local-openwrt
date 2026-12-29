@@ -16,7 +16,8 @@ jobs:
       # the race detector over the whole suite (the gate tests load nft
       # rules in an unprivileged namespace, or skip where the runner
       # does not allow one)
-      - run: sudo apt-get install -y nftables
+      # minisign: the installer's signature check runs against real signatures
+      - run: sudo apt-get install -y nftables minisign
       - run: go test -race ./...
   lint:
     runs-on: ubuntu-latest

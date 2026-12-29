@@ -210,6 +210,11 @@ func checkWindow(g cloudGroup) error {
 func (s *Server) submitSchedule(ctx context.Context, w http.ResponseWriter, params map[gateway.Param]int) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), waitTimeout)
 	defer cancel()
+	if s.cfg.OverrideHeld != nil && s.cfg.OverrideHeld() {
+		// the override would restore its own table over this one
+		writeEnvelope(w, http.StatusOK, errEnvelope(errnoInvalidValue, "a schedule override is active"))
+		return
+	}
 	cmdID, err := s.gw.Submit(ctx, gateway.Command{
 		Kind:   gateway.KindSchedule,
 		Params: params,
@@ -224,6 +229,9 @@ func (s *Server) submitSchedule(ctx context.Context, w http.ResponseWriter, para
 		return
 	}
 	res, err := s.gw.Wait(ctx, cmdID)
+	if s.cfg.Audit != nil {
+		s.cfg.Audit("schedule push", res, err)
+	}
 	if err != nil {
 		// The wait window elapsed: the command stays queued until the
 		// gateway's TTL (no inverter flow is active) — reported, not retried.

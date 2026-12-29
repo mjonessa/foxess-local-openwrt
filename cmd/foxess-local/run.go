@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	pconfig "github.com/nicois/prox/pkg/config"
@@ -138,15 +139,18 @@ type handle struct {
 	clk     func() time.Time
 	// gateLib is the gate files' directory (gateLibDir; a test's own)
 	gateLib string
-	st      *store.Store
-	fwd     *forward.State
-	maint   *forward.Maintenance
-	gw      *gateway.Gateway
-	svc     *framesvc.Service
-	bus     *api.Bus
-	sim     *sim.Server
-	sched   *forward.Scheduler
-	prox    *prox.Prox
+	// loops are the background loops, ended by stopLoops (Shutdown)
+	loops     sync.WaitGroup
+	stopLoops context.CancelFunc
+	st        *store.Store
+	fwd       *forward.State
+	maint     *forward.Maintenance
+	gw        *gateway.Gateway
+	svc       *framesvc.Service
+	bus       *api.Bus
+	sim       *sim.Server
+	sched     *forward.Scheduler
+	prox      *prox.Prox
 
 	proxOwned bool // run built it (Start runs its listener)
 	// fatal carries a supervised component's unrecoverable error
@@ -497,6 +501,7 @@ func (h *handle) buildService(p *prox.Prox) error {
 	h.fw = fwstore.New(filepath.Join(h.storeDir(), "firmware"), h.clk,
 		fwstore.WithDone(func(i fwstore.Info) { h.bus.PublishSystem(firmwareFileEvent(i)) }))
 	svc = framesvc.New(p.Ladder.Hooks, h.st, h.gw, h.posture, h.clk,
+		framesvc.WithAdmission(admitGated(net.InterfaceAddrs)),
 		framesvc.WithServePolicy(servePolicy{h: h}),
 		framesvc.WithCapture(h.capt.Chunk),
 		framesvc.WithObserver(h.svcObs), // publishes to the injector's slot via svc
@@ -585,6 +590,13 @@ func (h *handle) buildSim(cfg *config.Config) (*sim.Server, error) {
 		WebToken:     cfg.Sim.WebToken,
 		MinSoc:       cfg.Sim.MinSoc,
 		MinSocOnGrid: cfg.Sim.MinSocOnGrid,
+		// the API server is built after the sim: looked up per write
+		OverrideHeld: func() bool { return h.apiSrv != nil && h.apiSrv.OverrideHeld() },
+		Audit: func(summary string, res gateway.Result, err error) {
+			if h.apiSrv != nil {
+				h.apiSrv.AuditSim(summary, res, err)
+			}
+		},
 	}, h.st, h.gw, simAlert(h.bus), h.clk)
 }
 
@@ -744,56 +756,69 @@ func (h *handle) ServeHTTP() {
 	}
 	go func() {
 		if err := h.srv.Serve(h.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			fmt.Fprintln(os.Stderr, "http:", err)
+			h.fail(fmt.Errorf("http: %w", err))
 		}
 	}()
 }
+
+// fail ends the process for err (runCmd waits on it; the first one
+// counts).
+func (h *handle) fail(err error) {
+	select {
+	case h.fatal <- err:
+	default:
+	}
+}
+
+// loop runs f as a background loop: Shutdown ends its context and waits
+// for it before the store closes.
+func (h *handle) loop(f func()) { h.loops.Go(f) }
 
 // Start runs the clocked background loops under ctx (the prox listener
 // — production only; the smoke drives the ladder directly — the
 // maintenance window's expiry loop, the scheduler, the sim websocket
 // push). Callers that need the HTTP server
-// call ServeHTTP separately.
+// call ServeHTTP separately. The loops run on a context of their own,
+// so that Shutdown can end them: on the fatal path ctx is still live.
 func (h *handle) Start(ctx context.Context) {
 	if h.fatal == nil {
 		h.fatal = make(chan error, 1)
 	}
+	ctx, h.stopLoops = context.WithCancel(ctx)
 	if h.proxOwned {
 		run := runListener(h) // resolved now, not in the goroutine (the race detector: tests swap it)
-		go func() {
+		h.loop(func() {
 			if err := superviseListener(ctx, run, func(detail string) {
 				h.st.RecordAudit(h.clk(), "bind", detail)
 			}); err != nil {
-				select {
-				case h.fatal <- err:
-				default:
-				}
+				h.fail(err)
 			}
-		}()
+		})
 	}
 	if h.proxOwned && h.svc != nil {
 		h.startPoller(ctx, h.svc.RunPoller)
 	}
 	if h.sched != nil {
-		go h.sched.Run(ctx)
+		h.loop(func() { h.sched.Run(ctx) })
 	}
-	go h.clockSync.Run(ctx)
-	go h.maint.Run(ctx)
-	go h.live.Run(ctx, livenessTick)
-	go h.diskGuard().Run(ctx)
+	h.loop(func() { h.clockSync.Run(ctx) })
+	h.loop(func() { h.maint.Run(ctx) })
+	h.loop(func() { h.live.Run(ctx, livenessTick) })
+	guard := h.diskGuard()
+	h.loop(func() { guard.Run(ctx) })
 	if h.apiSrv != nil {
-		go h.apiSrv.RunOverrides(ctx)    // clears an ended schedule override (D-029)
-		go h.apiSrv.RunActiveMode(ctx)   // "Running now" follows a window's start / end
-		go h.apiSrv.RunCaptureSweep(ctx) // an expired window ends its recording without reads
+		h.loop(func() { h.apiSrv.RunOverrides(ctx) })    // clears an ended schedule override (D-029)
+		h.loop(func() { h.apiSrv.RunActiveMode(ctx) })   // "Running now" follows a window's start / end
+		h.loop(func() { h.apiSrv.RunCaptureSweep(ctx) }) // an expired window ends its recording without reads
 	}
 	h.startNotify(ctx)
 	h.startFirmware(ctx)
 	h.seedEnergy()
 	if h.upd != nil {
-		go h.upd.Run(ctx)
+		h.loop(func() { h.upd.Run(ctx) })
 	}
 	if h.sim != nil {
-		go h.sim.Start(ctx)
+		h.loop(func() { h.sim.Start(ctx) })
 	}
 }
 
@@ -830,8 +855,12 @@ func (h *handle) stopPoller() {
 // prox's settle phase guarantees that once its Shutdown returns nil;
 // its error names the connections still in flight, on which the wait
 // would hang on live streams, so it is skipped then.
-// The scheduler and the sim exit on their own ctx.
+// The background loops and the API's command workers write to the store
+// too: they are ended first and awaited before it closes.
 func (h *handle) Shutdown(ctx context.Context) error {
+	if h.stopLoops != nil {
+		h.stopLoops()
+	}
 	h.stopPoller() // a store writer: drained before anything closes
 	quiesced := !h.proxOwned
 	if h.proxOwned {
@@ -847,6 +876,10 @@ func (h *handle) Shutdown(ctx context.Context) error {
 	}
 	if h.pprof != nil {
 		_ = h.pprof.Shutdown(sctx)
+	}
+	awaitWriters(ctx, "background loops", h.loops.Wait)
+	if h.apiSrv != nil {
+		awaitWriters(ctx, "commands", h.apiSrv.WaitCommands)
 	}
 	if quiesced {
 		// All streams are finished (or there is no prox-owned drain),
@@ -872,6 +905,22 @@ func (h *handle) Shutdown(ctx context.Context) error {
 		fmt.Fprintln(os.Stderr, "clean-stop marker:", err)
 	}
 	return h.st.Close()
+}
+
+// awaitWriters waits for the store's writers, but never past the
+// shutdown's deadline: one that hangs must not keep the process up (what
+// it still writes is lost).
+func awaitWriters(ctx context.Context, what string, wait func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wait()
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		slog.Warn("shutdown: gave up waiting", "for", what)
+	}
 }
 
 // svcInjector breaks the gateway → service cycle: the service holds the
@@ -948,7 +997,7 @@ func (h *handle) svcObs(ev framesvc.Event) {
 // startFirmware runs the firmware files' downloads (D-035).
 func (h *handle) startFirmware(ctx context.Context) {
 	if h.fw != nil {
-		go h.fw.Run(ctx)
+		h.loop(func() { h.fw.Run(ctx) })
 	}
 }
 
