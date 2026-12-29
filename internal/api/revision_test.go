@@ -315,7 +315,7 @@ func TestScheduleRevisionNotQueued(t *testing.T) {
 func TestConflictKeepsNewerRegisters(t *testing.T) {
 	h := newHarness(t)
 	h.st.RecordRegisters(testBase.Add(time.Second), 48011, []uint16{7})
-	h.srv.recordConflict(gateway.Result{SentAt: testBase, Registers: []gateway.RegisterValue{{Addr: 48010, Value: 1}, {Addr: 48011, Value: 2}, {Addr: 48012, Value: 3}}})
+	h.srv.recordConflict(gateway.Result{Conflict: true, SentAt: testBase, Registers: []gateway.RegisterValue{{Addr: 48010, Value: 1}, {Addr: 48011, Value: 2}, {Addr: 48012, Value: 3}}})
 	for addr, want := range map[int]int{48010: 1, 48011: 7, 48012: 3} {
 		if v, _, _, _ := h.st.RegisterRead(addr); v != want {
 			t.Errorf("%d: %d, want %d", addr, v, want)

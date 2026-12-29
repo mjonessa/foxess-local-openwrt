@@ -103,3 +103,28 @@ func TestCommandBehindPollSucceeds(t *testing.T) {
 		t.Fatalf("PUT /work-mode behind a poll: got %d, want 200", c)
 	}
 }
+
+// TestReadRegistersNotStored: an installer's probe answers its caller and
+// changes nothing else. Input registers (fn 4) share their numbers with
+// the settings' holding registers, but not their meaning.
+func TestReadRegistersNotStored(t *testing.T) {
+	h := liveHarness(t)
+	h.st.RecordRegisters(testBase, regWorkModeAddr, []uint16{0})
+	before := h.do(t, httpGet, "/api/v1/state", RoleReadOnly, nil).Body.String()
+	sub := h.bus.Subscribe()
+	defer sub.Close()
+	h.inv.setReg(regWorkModeAddr, 1)
+	h.inv.setReg(regSlotTableAddr+10, 0)
+	for addr, count := range map[int]int{regWorkModeAddr: 1, regSlotTableAddr: slotTableRegs} {
+		rr := h.do(t, httpPost, "/api/v1/registers/read", RoleInstaller, map[string]int{"fn": 4, jsonFieldAddr: addr, jsonFieldCount: count})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("read %d: %d %s", addr, rr.Code, rr.Body.String())
+		}
+	}
+	if after := h.do(t, httpGet, "/api/v1/state", RoleReadOnly, nil).Body.String(); after != before {
+		t.Errorf("/state changed:\n%s\nwas\n%s", after, before)
+	}
+	if n := len(sub.Events()); n != 0 {
+		t.Errorf("%d events, want none", n)
+	}
+}
