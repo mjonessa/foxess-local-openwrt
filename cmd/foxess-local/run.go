@@ -497,6 +497,7 @@ func (h *handle) buildService(p *prox.Prox) error {
 	h.fw = fwstore.New(filepath.Join(h.storeDir(), "firmware"), h.clk,
 		fwstore.WithDone(func(i fwstore.Info) { h.bus.PublishSystem(firmwareFileEvent(i)) }))
 	svc = framesvc.New(p.Ladder.Hooks, h.st, h.gw, h.posture, h.clk,
+		framesvc.WithAdmission(admitGated(net.InterfaceAddrs)),
 		framesvc.WithServePolicy(servePolicy{h: h}),
 		framesvc.WithCapture(h.capt.Chunk),
 		framesvc.WithObserver(h.svcObs), // publishes to the injector's slot via svc

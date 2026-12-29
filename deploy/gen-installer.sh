@@ -124,6 +124,12 @@ aarch64 | arm64) ARCH=arm64 ;;
 armv7l | armv7*) ARCH=armv7 ;;
 esac
 
+# gate_allows_ntp: gate.env opts the inverter's NTP in (the only traffic
+# the gate can forward).
+gate_allows_ntp() {
+	[ "$(sed -n 's/^ALLOW_NTP=//p' /etc/foxess-local/gate.env 2>/dev/null | tail -1)" = 1 ]
+}
+
 check_requirements() {
 	local bad=""
 	[ "$(id -u)" = 0 ] || { echo "  - run as root"; bad=1; }
@@ -138,10 +144,12 @@ check_requirements() {
 			echo "  ! the nft_tproxy kernel module was not found; the gate needs TPROXY support"
 		fi
 		if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" != 1 ]; then
-			echo "  ! IPv4 forwarding is off: the inverter's NTP (the only other traffic the gate allows) will not pass"
-			echo "    fix: echo net.ipv4.ip_forward=1 > /etc/sysctl.d/90-foxess.conf && sysctl --system"
+			! gate_allows_ntp || {
+				echo "  ! IPv4 forwarding is off: the inverter's NTP (ALLOW_NTP=1 in gate.env) will not pass"
+				echo "    fix: echo net.ipv4.ip_forward=1 > /etc/sysctl.d/90-foxess.conf && sysctl --system"
+			}
 		fi
-		if command -v docker >/dev/null 2>&1 && grep -q 'policy drop' <<<"$(nft list chain ip filter FORWARD 2>/dev/null)"; then
+		if gate_allows_ntp && command -v docker >/dev/null 2>&1 && grep -q 'policy drop' <<<"$(nft list chain ip filter FORWARD 2>/dev/null)"; then
 			echo "  ! Docker sets the forward policy to drop: the inverter's NTP will not pass"
 			echo "    fix: iptables -I DOCKER-USER -s <inverter-ip> -p udp --dport 123 -j ACCEPT"
 		fi
@@ -302,11 +310,11 @@ offer_fixes() {
 			echo "  skipped (later: install the $pkg package, then re-run the installer)"
 		fi
 	done
-	if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" != 1 ]; then
+	if gate_allows_ntp && [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" != 1 ]; then
 		echo
 		echo "installer: IPv4 forwarding is off on this machine."
-		echo "  RECOMMENDED: time sync (NTP) is the one inverter traffic the gate passes on to the"
-		echo "  internet; without forwarding it cannot pass. The cloud connection, the app and the"
+		echo "  gate.env lets the inverter's time sync (NTP) through (ALLOW_NTP=1); without"
+		echo "  forwarding it cannot pass. The cloud connection, the app and the"
 		echo "  web UI work either way. Yes writes /etc/sysctl.d/90-foxess.conf (net.ipv4.ip_forward=1)."
 		if yes_to "  Turn on IPv4 forwarding now?"; then
 			echo net.ipv4.ip_forward=1 > /etc/sysctl.d/90-foxess.conf && sysctl -q --system >/dev/null
@@ -484,10 +492,16 @@ cat <<'GATEENV'
 # acts on. TPROXY_PORT: where the gate hands the inverter's cloud
 # channel to the app (its [server] inverter_listen port).
 # INVERTER_MAC: the dongle's MAC — the gate matches it too, so a changed
-# address stays inside the gate (empty: match by address only).
+# address stays inside the gate (empty: match by address only, and
+# IPv6 is not filtered).
+# ALLOW_NTP=1 / ALLOW_DNS=1 let the inverter reach time servers / this
+# machine's resolver. Off by default: it needs neither, and each is a
+# way out of the gate. Apply a change: systemctl reload foxess-gate
 INVERTER_IP=$INVERTER_IP
 INVERTER_MAC=$INVERTER_MAC
 TPROXY_PORT=14431
+ALLOW_NTP=
+ALLOW_DNS=
 __FOXESS_gate_env__
 		if [ -z "$INVERTER_IP" ]; then
 			say "seeded /etc/foxess-local/gate.env with no inverter address: the gate stays off until install --inverter-ip IP"

@@ -16,8 +16,9 @@
 #   (a) the ruleset is live — the table exists and the fwmark routing
 #       (rule + local route) exists;
 #   (b) no inverter flow to a disallowed destination — conntrack scan:
-#       dport 14431 (tproxied; conntrack shows the original tuple), 123,
-#       and 53 -> the local resolver are allowed, anything else is rule
+#       dport 14431 (tproxied; conntrack shows the original tuple) is
+#       allowed, and with ALLOW_NTP=1 / ALLOW_DNS=1 in gate.env 123 and
+#       53 -> the local resolver; anything else is rule
 #       loss or a new channel — either way, alert. (New channels that
 #       get dropped never reach conntrack; they surface in the drop log,
 #       reviewed from the journal.)
@@ -60,6 +61,8 @@ if [ -z "$INVERTER_IP" ]; then
     echo "$(basename "$0"): INVERTER_IP is not set (add it to /etc/foxess-local/gate.env)" >&2
     exit 2
 fi
+ALLOW_DNS="${ALLOW_DNS:-$(gate_env_value ALLOW_DNS)}"
+ALLOW_NTP="${ALLOW_NTP:-$(gate_env_value ALLOW_NTP)}"
 TPROXY_PORT="${TPROXY_PORT:-14431}"
 MARK=1
 ROUTE_TABLE=100
@@ -152,11 +155,15 @@ while IFS= read -r line; do
     dport="$(grep -oP 'dport=\K[0-9]+' <<<"$line" | head -n 1)"
     dst="$(grep -oP 'dst=\K[\d.]+' <<<"$line" | head -n 1)"
     case "$dport" in
-    "$TPROXY_PORT" | 123)
+    "$TPROXY_PORT")
         continue
         ;;
+    123)
+        [[ "$ALLOW_NTP" != 1 ]] || continue
+        alert "off-allowlist inverter flow: $line"
+        ;;
     53)
-        if [[ "$dst" == "$GATEWAY_IP" ]]; then
+        if [[ "$ALLOW_DNS" == 1 && "$dst" == "$GATEWAY_IP" ]]; then
             continue
         fi
         alert "off-allowlist inverter flow: $line"

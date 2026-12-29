@@ -21,8 +21,8 @@ var gateFiles = []string{
 // The gate files as of gate-revision gateFilesRevision. Update both
 // when TestGateRevisionPinned says so.
 const (
-	gateFilesRevision = 1
-	gateFilesSHA      = "3cd38dabfaca4731722ff6ea61208a710bfbcd4035553399d649787b4b577f9c"
+	gateFilesRevision = 2
+	gateFilesSHA      = "17bc23c99d1354a669c591bc23de00bc20dd7b2658c715f005ad8365beb53be0"
 )
 
 // TestGateRevisionPinned: a change to the gate files is a decision. If

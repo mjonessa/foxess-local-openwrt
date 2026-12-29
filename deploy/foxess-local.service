@@ -46,6 +46,9 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 UMask=0077
+# a backstop: a leak restarts this service instead of starving the rest
+# of a small gateway (its resolver, its access point)
+MemoryMax=60%
 
 [Install]
 WantedBy=multi-user.target
