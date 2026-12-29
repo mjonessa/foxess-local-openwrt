@@ -1,13 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"regexp"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -1033,17 +1034,31 @@ func TestPutSchedulePointerFieldsNeedForceMode(t *testing.T) {
 // FORCE_MODES in app.js) are exactly the modes PUT /schedule accepts them
 // on, so a rendered control can never meet a guaranteed 400.
 func TestPointerFieldModesMatchUI(t *testing.T) {
-	src, err := os.ReadFile("../../internal/web/static/js/app.js")
+	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("app.js not reachable from the package dir")
+		if os.Getenv("CI") != "" {
+			t.Fatal("node is not installed: CI must install it (see .github/workflows/ci.yml)")
+		}
+		t.Skip("node is not installed: FORCE_MODES is not checked against the API here")
 	}
-	m := regexp.MustCompile(`const FORCE_MODES = \[([^\]]*)\]`).FindSubmatch(src)
-	if m == nil {
-		t.Fatal("FORCE_MODES not found in app.js")
+	// FORCE_MODES is exported from static/js/constants.js; import it
+	// through node rather than scraping source text.
+	//nolint:gosec // G204: node on this repository's own constants module
+	out, err := exec.Command(node, "--input-type=module", "-e",
+		`import { FORCE_MODES } from "../../internal/web/static/js/constants.js"; console.log(JSON.stringify(FORCE_MODES))`).CombinedOutput()
+	if err != nil {
+		t.Fatalf("importing FORCE_MODES: %v\n%s", err, out)
+	}
+	var modes []string
+	if err := json.Unmarshal(bytes.TrimSpace(out), &modes); err != nil {
+		t.Fatalf("FORCE_MODES output %q: %v", out, err)
+	}
+	if len(modes) == 0 {
+		t.Fatal("FORCE_MODES is empty")
 	}
 	uiModes := map[string]bool{}
-	for f := range strings.SplitSeq(string(m[1]), ",") {
-		uiModes[strings.Trim(strings.TrimSpace(f), `" `)] = true
+	for _, m := range modes {
+		uiModes[m] = true
 	}
 	for _, mode := range []string{workModeSelfUse, workModeFeedIn, workModeBackup, workModePeakShaving, workModePowerStation, workModeForceCharge, workModeForceDischarge, workModeVPPDischarge} {
 		req := scheduleRequest{Enabled: true, Groups: scheduleForceGroups()}

@@ -13,6 +13,11 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+      # node runs the UI module tests (internal/web, internal/api);
+      # those tests fail, not skip, when CI is set and node is missing.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
       # the race detector over the whole suite (the gate tests load nft
       # rules in an unprivileged namespace, or skip where the runner
       # does not allow one)
@@ -26,6 +31,10 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+      # node for the JS typecheck hook (tsc via the pinned hook env)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
       # exactly the commit hooks, at the revs pinned in
       # .pre-commit-config.yaml (golangci-lint, shellcheck, the generated
       # installer) — one place to update: `prek autoupdate`

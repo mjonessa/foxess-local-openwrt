@@ -1,3 +1,4 @@
+// @ts-check
 // The live-feed state the page shows (owner, 2026-11-28).
 //
 // A degraded feed (connecting, reconnecting, disconnected) is shown only
