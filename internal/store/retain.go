@@ -7,67 +7,67 @@ import (
 )
 
 // childTables are the connection-keyed tables reaped with their
-// connection. audit_events and commands carry no conn_id and are not
-// reaped here.
+// connection. audit_events carry no conn_id and are not reaped here.
 var childTables = []string{"chunks", "frames", "telemetry"}
+
+const reapBatch = 100
 
 // reapFinished deletes finished connections (closed != "" and closed <
 // cutoff) and all their child rows, returning the per-table counts. The
 // cutoff is chosen by Maintain (raw window, clamped by the rollup
-// watermark). Open (still-written) connections are never touched:
-// retention runs from close, the moment the stream stopped being written
-// to.
+// watermark). It runs in bounded batches of reapBatch connections, one
+// transaction per batch, so writes land between batches.
 func (s *Store) reapFinished(cutoff string) (conns, chunks, frames, tele int, err error) {
-	ids, err := s.finishedConnectionIDs(cutoff)
-	if err != nil {
-		return 0, 0, 0, 0, err
-	}
-	if len(ids) == 0 {
-		return 0, 0, 0, 0, nil
-	}
-	tx, err := s.db.BeginTx(context.Background(), nil)
-	if err != nil {
-		return 0, 0, 0, 0, fmt.Errorf("store: reap: %w", err)
-	}
-	for _, id := range ids {
-		for _, table := range childTables {
-			n, err := deleteChildRows(tx, table, id)
-			if err != nil {
-				_ = tx.Rollback()
-				return 0, 0, 0, 0, err
-			}
-			switch table {
-			case "chunks":
-				chunks += n
-			case "frames":
-				frames += n
-			case "telemetry":
-				tele += n
+	for {
+		ids, err := s.finishedConnectionIDs(cutoff, reapBatch)
+		if err != nil {
+			return conns, chunks, frames, tele, err
+		}
+		if len(ids) == 0 {
+			return conns, chunks, frames, tele, nil
+		}
+		tx, err := s.db.BeginTx(context.Background(), nil)
+		if err != nil {
+			return conns, chunks, frames, tele, fmt.Errorf("store: reap: %w", err)
+		}
+		for _, id := range ids {
+			for _, table := range childTables {
+				n, derr := deleteChildRows(tx, table, id)
+				if derr != nil {
+					_ = tx.Rollback()
+					return conns, chunks, frames, tele, derr
+				}
+				switch table {
+				case "chunks":
+					chunks += n
+				case "frames":
+					frames += n
+				case "telemetry":
+					tele += n
+				}
 			}
 		}
+		for _, id := range ids {
+			if _, derr := tx.Exec("DELETE FROM connections WHERE id = ?", id); derr != nil {
+				_ = tx.Rollback()
+				return conns, chunks, frames, tele, fmt.Errorf("store: reap: %w", derr)
+			}
+		}
+		conns += len(ids)
+		if err := tx.Commit(); err != nil {
+			return conns, chunks, frames, tele, fmt.Errorf("store: reap: %w", err)
+		}
+		if len(ids) < reapBatch {
+			return conns, chunks, frames, tele, nil
+		}
 	}
-	n, err := tx.Exec("DELETE FROM connections WHERE closed != '' AND closed < ?", cutoff)
-	if err != nil {
-		_ = tx.Rollback()
-		return 0, 0, 0, 0, fmt.Errorf("store: reap: %w", err)
-	}
-	affected, err := n.RowsAffected()
-	if err != nil {
-		_ = tx.Rollback()
-		return 0, 0, 0, 0, fmt.Errorf("store: reap: %w", err)
-	}
-	conns = int(affected)
-	if err := tx.Commit(); err != nil {
-		return 0, 0, 0, 0, fmt.Errorf("store: reap: %w", err)
-	}
-	return conns, chunks, frames, tele, nil
 }
 
-// finishedConnectionIDs lists the finished connections closed before
-// cutoff.
-func (s *Store) finishedConnectionIDs(cutoff string) ([]string, error) {
+// finishedConnectionIDs lists up to limit finished connections closed
+// before cutoff.
+func (s *Store) finishedConnectionIDs(cutoff string, limit int) ([]string, error) {
 	rows, err := s.db.Query(
-		"SELECT id FROM connections WHERE closed != '' AND closed < ?", cutoff)
+		"SELECT id FROM connections WHERE closed != '' AND closed < ? ORDER BY closed LIMIT ?", cutoff, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: reap: %w", err)
 	}

@@ -383,7 +383,7 @@ func (h *handle) storeDir() string { return filepath.Dir(h.cfg.Store.Path) }
 // critically low (hourly), alerting the UI.
 func (h *handle) diskGuard() *diskguard.Guard {
 	dir := h.storeDir()
-	return &diskguard.Guard{
+	g := &diskguard.Guard{
 		St:      h.st,
 		Space:   func() (uint64, uint64, error) { return diskspace.Free(dir) },
 		MinFree: minFreeBytes(h.cfg),
@@ -392,6 +392,8 @@ func (h *handle) diskGuard() *diskguard.Guard {
 			h.bus.PublishSystem(api.SystemEvent{Type: api.SystemAlert, Detail: msg})
 		},
 	}
+	h.st.SetDiskCheck(g.NotifyDiskPressure)
+	return g
 }
 
 // startStoreUpkeep starts the retention pass, converts an old database
@@ -403,6 +405,7 @@ func (h *handle) startStoreUpkeep() {
 		RawHours:        h.cfg.Retention.RawHours,
 		BucketDays:      h.cfg.Retention.BucketDays,
 		ChunkBytesHours: h.cfg.Retention.ChunkBytesHours,
+		AuditDays:       h.cfg.AuditDaysValue(),
 	})
 	h.enableVacuum()
 }

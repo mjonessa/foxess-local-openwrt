@@ -34,7 +34,7 @@ func TestLoadValid(t *testing.T) {
 	assert.Equal(t, ":8883", cfg.Server.InverterListen)
 	assert.Equal(t, ":8080", cfg.Server.HTTPListen)
 	assert.Equal(t, "/data/foxess-local.db", cfg.Store.Path)
-	assert.Equal(t, config.Retention{RawHours: 72, BucketDays: 365, MinFreeMB: config.DefaultMinFreeMB, CaptureMaxMB: config.DefaultCaptureMaxMB}, cfg.Retention)
+	assert.Equal(t, config.Retention{RawHours: 72, BucketDays: 365, AuditDays: new(365), MinFreeMB: config.DefaultMinFreeMB, CaptureMaxMB: config.DefaultCaptureMaxMB}, cfg.Retention)
 }
 
 func TestLoadDefaultsRetention(t *testing.T) {
@@ -45,7 +45,7 @@ func TestLoadDefaultsRetention(t *testing.T) {
 	require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
 	cfg, err := config.Load(p)
 	require.NoError(t, err)
-	assert.Equal(t, config.Retention{RawHours: 72, BucketDays: 365, MinFreeMB: config.DefaultMinFreeMB, CaptureMaxMB: config.DefaultCaptureMaxMB}, cfg.Retention)
+	assert.Equal(t, config.Retention{RawHours: 72, BucketDays: 365, AuditDays: new(365), MinFreeMB: config.DefaultMinFreeMB, CaptureMaxMB: config.DefaultCaptureMaxMB}, cfg.Retention)
 }
 
 func TestLoadChunkBytesRetention(t *testing.T) {

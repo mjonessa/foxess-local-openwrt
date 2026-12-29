@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"foxesslocal/internal/diskspace"
@@ -40,13 +41,15 @@ const (
 
 // Guard checks free space and discards old raw data when it is critical.
 type Guard struct {
-	St      Store
-	Space   func() (free, total uint64, err error) // the store's filesystem
-	MinFree uint64                                 // bytes; diskspace.Threshold caps it at 10 %
-	KeepRaw time.Duration                          // 0 = DefaultKeepRaw
-	Every   time.Duration                          // 0 = DefaultEvery
-	Now     func() time.Time
-	Alert   func(msg string) // the UI's alert feed (nil = log only)
+	lastCheck   time.Time
+	lastCheckMu sync.Mutex
+	St          Store
+	Space       func() (free, total uint64, err error) // the store's filesystem
+	MinFree     uint64                                 // bytes; diskspace.Threshold caps it at 10 %
+	KeepRaw     time.Duration                          // 0 = DefaultKeepRaw
+	Every       time.Duration                          // 0 = DefaultEvery
+	Now         func() time.Time
+	Alert       func(msg string) // the UI's alert feed (nil = log only)
 }
 
 // Result is one check's outcome.
@@ -74,6 +77,29 @@ func (g *Guard) Run(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+// NotifyDiskPressure runs a check at once after a disk-class write
+// failure, at most once a minute (the hourly tick still applies).
+func (g *Guard) NotifyDiskPressure() {
+	g.lastCheckMu.Lock()
+	now := g.now()
+	if !g.lastCheck.IsZero() && now.Sub(g.lastCheck) < time.Minute {
+		g.lastCheckMu.Unlock()
+		return
+	}
+	g.lastCheck = now
+	g.lastCheckMu.Unlock()
+	if _, err := g.Check(); err != nil {
+		slog.Error("diskguard: pressure check failed", "err", err)
+	}
+}
+
+func (g *Guard) now() time.Time {
+	if g.Now != nil {
+		return g.Now()
+	}
+	return time.Now()
 }
 
 // Check runs one pass: below the critical level, discard the older half

@@ -8,8 +8,9 @@ import (
 
 // MaintainConfig is the retention policy (config [retention]).
 type MaintainConfig struct {
-	RawHours   int // dense raw window (connection close -> reap)
+	RawHours   int // dense raw window, by row timestamp (open sessions too)
 	BucketDays int // 15-minute rollup horizon
+	AuditDays  int // audit_events horizon; 0 = keep forever
 	// ChunkBytesHours is the chunk payload byte window, measured from
 	// connection close; 0 = off (byte capture is a development /
 	// trace-contribution opt-in, never a default).
@@ -25,6 +26,7 @@ type MaintainReport struct {
 	DeletedFrames  int
 	DeletedRaw     int // telemetry rows
 	DeletedBuckets int
+	DeletedAudit   int
 }
 
 // Maintain runs one pass: roll up completed buckets, clear chunk payload
@@ -52,19 +54,32 @@ func (s *Store) Maintain(cfg MaintainConfig) (MaintainReport, error) {
 		}
 	}
 
-	// Finished connections (and all their child rows) at the raw window,
-	// clamped by the rollup watermark: never delete a connection whose
-	// data the rollup has not fully covered, and never delete anything
-	// while no buckets exist (watermark 0 — un-rolled data is the only
-	// copy).
-	if wm, err := s.lastBucket(); err != nil {
-		return rep, err
-	} else if wm > 0 {
-		cutoff := now.Add(-time.Duration(cfg.RawHours) * time.Hour)
-		if wmEnd := time.Unix(wm, 0).UTC().Add(bucketLen); wmEnd.Before(cutoff) {
-			cutoff = wmEnd // delete only what the watermark has fully covered
+	// Raw rows by row timestamp, open sessions included; DiscardRawBefore
+	// clamps telemetry deletion at the rollup watermark so un-rolled
+	// samples are never deleted. Finished connection rows are then
+	// reaped in bounded batches.
+	if cfg.RawHours > 0 {
+		drep, derr := s.DiscardRawBefore(now.Add(-time.Duration(cfg.RawHours) * time.Hour))
+		if derr != nil {
+			return rep, derr
 		}
-		if rep.DeletedConns, rep.DeletedChunks, rep.DeletedFrames, rep.DeletedRaw, err = s.reapFinished(encTS(cutoff)); err != nil {
+		rep.DeletedChunks, rep.DeletedFrames, rep.DeletedRaw = drep.Chunks, drep.Frames, drep.Telemetry
+		if wm, werr := s.lastBucket(); werr != nil {
+			return rep, werr
+		} else if wm > 0 {
+			cutoff := now.Add(-time.Duration(cfg.RawHours) * time.Hour)
+			if wmEnd := time.Unix(wm, 0).UTC().Add(bucketLen); wmEnd.Before(cutoff) {
+				cutoff = wmEnd
+			}
+			var rc, rch, rf, rt int
+			if rc, rch, rf, rt, err = s.reapFinished(encTS(cutoff)); err != nil {
+				return rep, err
+			}
+			rep.DeletedConns, rep.DeletedChunks, rep.DeletedFrames, rep.DeletedRaw = rc, rep.DeletedChunks+rch, rep.DeletedFrames+rf, rep.DeletedRaw+rt
+		}
+	}
+	if cfg.AuditDays > 0 {
+		if rep.DeletedAudit, err = s.deleteBatched(`DELETE FROM audit_events WHERE rowid IN (SELECT rowid FROM audit_events WHERE ts < ? LIMIT ?)`, encTS(now.Add(-time.Duration(cfg.AuditDays)*24*time.Hour))); err != nil {
 			return rep, err
 		}
 	}

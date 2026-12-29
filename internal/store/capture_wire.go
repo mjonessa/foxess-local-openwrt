@@ -55,6 +55,8 @@ func (s *Store) persistStream(st *capture.Stream) {
 // its persistStream until it finishes, and Close must never block on a
 // live stream.
 func (s *Store) WaitStreams() {
-	s.checkOpen("WaitStreams")
+	if !s.checkOpen("WaitStreams") {
+		return
+	}
 	s.streamWG.Wait()
 }
