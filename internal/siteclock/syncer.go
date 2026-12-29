@@ -61,11 +61,17 @@ type Syncer struct {
 	// across restarts (nil: in memory only).
 	LoadLead func() (Lead, bool)
 	SaveLead func(Lead) error
+	// LoadLast / SaveLast keep the last write across restarts: when it
+	// was, what it did, and where it landed. LoadLast returns an error
+	// when the kept state could not be read (nil: in memory only).
+	LoadLast func() (LastWrite, bool, error)
+	SaveLast func(LastWrite) error
 	// Sleep waits before an aimed write (nil: a timer).
 	Sleep func(ctx context.Context, d time.Duration) bool
 
-	lastWrite  time.Time // when the last write reached the wire: the hourly gap anchor
-	leadLoaded bool
+	lastWrite   time.Time // when the last write reached the wire: the hourly gap anchor
+	clockLoaded bool
+	leadLoaded  bool
 
 	mu        sync.Mutex
 	status    Status
@@ -85,10 +91,10 @@ const (
 
 // Event is one thing the syncer did (Audit; Status.Last).
 type Event struct {
-	At      time.Time
-	Kind    EventKind
-	Summary string // English, for the audit row and the journal
-	Err     string // EventFailed: why
+	At      time.Time `json:"at"`
+	Kind    EventKind `json:"kind"`
+	Summary string    `json:"summary"`       // English, for the audit row and the journal
+	Err     string    `json:"err,omitempty"` // EventFailed: why
 }
 
 // Status is the syncer's state for the readiness check.
@@ -98,7 +104,10 @@ type Status struct {
 	// HostUnsynced: held because this machine's clock is not known to
 	// be synchronised.
 	HostUnsynced bool
-	// Last is the latest write tried (nil = none since Since).
+	// StoreUnread: held because the kept last write cannot be read.
+	StoreUnread bool
+	// Last is the latest write tried, or the one kept from before a
+	// restart (nil: none).
 	Last *Event
 	// Since is when the syncer first judged the clock.
 	Since time.Time
@@ -145,17 +154,15 @@ func (s *Syncer) Tick(ctx context.Context) {
 	zone := s.Zone()
 	rtc, at, ok := s.Reading()
 	now := s.Clock()
-	s.started(now)
-	s.loadLead()
+	if !s.begin(now) {
+		return // the kept state could not be read: retry next tick
+	}
 	est, precise := s.estimate(now)
 	v, precise := judgeReading(zone, ok, rtc, at, now, est, precise)
 	if precise {
 		s.measureLanding(est)
 	}
-	if zone == nil || !ok || !at.After(s.lastWrite) {
-		return // nothing to judge (or only a reading from before the last write)
-	}
-	if _, fresh := InverterNow(rtc, at, now); !fresh {
+	if !s.readable(zone, ok, rtc, at, now) {
 		return
 	}
 	off := describe(v.Off, zone)
@@ -190,6 +197,17 @@ func (s *Syncer) Tick(ctx context.Context) {
 	s.write(ctx, zone, v, off, oneWay)
 }
 
+// readable reports whether the reading may be judged: a zone is
+// chosen, the reading is fresh, and it is not one from before the
+// last write.
+func (s *Syncer) readable(zone *time.Location, ok bool, rtc [6]int, at, now time.Time) bool {
+	if zone == nil || !ok || !at.After(s.lastWrite) {
+		return false
+	}
+	_, fresh := InverterNow(rtc, at, now)
+	return fresh
+}
+
 // pastTolerance: a correction waits until the clock is certainly past
 // the tolerance (a lead near the tolerance reads as past it half the
 // time on whole seconds): by the estimate's bounds when there is one,
@@ -214,13 +232,16 @@ func (s *Syncer) insideTolerance(v Verdict, e ClockEstimate, precise bool) bool 
 	return v.Kind == Drift && !s.pastTolerance(v.Off, e, precise)
 }
 
-// started marks when the syncer first judged the clock.
-func (s *Syncer) started(now time.Time) {
+// begin marks when the syncer first judged the clock and loads
+// the kept state, once; false when the kept state could not be
+// read, so the tick waits and the load is retried next tick.
+func (s *Syncer) begin(now time.Time) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.status.Since.IsZero() {
 		s.status.Since = now
 	}
+	s.mu.Unlock()
+	return s.loadClockState()
 }
 
 // write sets the clock to the site's wall time, led against the drift
@@ -299,9 +320,15 @@ func (s *Syncer) write(ctx context.Context, zone *time.Location, v Verdict, off 
 		s.status.Landing = nil
 		s.mu.Unlock()
 	}
+	s.recordWrite(e)
+}
+
+// recordWrite stores the write's outcome and audits it.
+func (s *Syncer) recordWrite(e Event) {
 	s.mu.Lock()
 	s.status.Last = &e
 	s.mu.Unlock()
+	s.keepLast()
 	s.Audit(e)
 }
 
@@ -395,7 +422,7 @@ func (s *Syncer) hold(why, cause string, host bool) {
 func (s *Syncer) release() {
 	s.mu.Lock()
 	was := s.status.Held
-	s.status.Held, s.status.HostUnsynced, s.heldCause = "", false, ""
+	s.status.Held, s.status.HostUnsynced, s.status.StoreUnread, s.heldCause = "", false, false, ""
 	s.mu.Unlock()
 	if was != "" {
 		s.logger().Info("clock: corrections resume", "was", was)

@@ -78,9 +78,9 @@ func clockCheck(zone *time.Location, rtc [regRTCCount]int, readAt time.Time, ok 
 		return c
 	}
 	v := siteclock.Judge(zone, rtc, readAt, now)
-	way := "ahead of"
+	way := wayAheadOf
 	if v.Off < 0 {
-		way = "behind"
+		way = wayBehind
 	}
 	off := fmt.Sprintf("%s %s %s time", siteclock.Duration(v.Off.Abs()), way, zone)
 	switch v.Kind {

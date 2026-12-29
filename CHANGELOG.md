@@ -59,6 +59,13 @@ version; anything else bumps the patch version.
 
 ### Fixed
 
+- Clock keeping keeps its history across an update: the readings
+  behind the sub-second estimate and the daily drift, and the last
+  correction with where it landed. Before, the estimate and the drift
+  started again from nothing, the Clock keeping check forgot the last
+  correction and how many in a row it was, and the limit of one
+  correction an hour started again. If the last correction cannot be
+  read back, corrections wait and the check warns.
 - A full or failing disk no longer loses what was waiting to be written.
   Records wait in memory (up to 10,000) and are written once there is
   room, and old raw data is discarded at once instead of within the

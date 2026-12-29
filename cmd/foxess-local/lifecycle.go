@@ -168,6 +168,9 @@ func (h *handle) Shutdown(ctx context.Context) error {
 	}
 	h.soc.saves.Wait()  // the energy per percent: saved before the store closes
 	h.full.saves.Wait() // and a full charge that just ended
+	// the clock keeping readings: the next start picks the estimate
+	// up where this one left off (the last write is kept as it happens)
+	h.saveClockReadings()
 	// the clean-stop marker: the next start knows this was no power cut
 	h.st.Flush()
 	if err := h.st.SetSetting(cleanStopKey, h.clk().UTC().Format(time.RFC3339)); err != nil {

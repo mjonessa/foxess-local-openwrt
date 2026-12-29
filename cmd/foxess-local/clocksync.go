@@ -53,6 +53,8 @@ func (h *handle) clockSyncer() *siteclock.Syncer {
 		Estimate:  h.clockEstimate,
 		LoadLead:  h.loadClockLead,
 		SaveLead:  h.saveClockLead,
+		LoadLast:  h.loadClockLast,
+		SaveLast:  h.saveClockLast,
 	}
 }
 
@@ -90,6 +92,77 @@ func (h *handle) saveClockLead(l siteclock.Lead) error {
 		return err
 	}
 	return h.st.SetSetting(clockLeadKey, string(b))
+}
+
+// clockReadingsKey and clockLastKey hold the clock keeping's state
+// across restarts: the readings for the sub-second estimate, and
+// the last write for the hourly limit.
+const (
+	clockReadingsKey = "siteclock.readings"
+	clockLastKey     = "siteclock.last"
+)
+
+// restoreClockState brings back the readings kept at the last
+// shutdown, before the poller starts reading the clock again. They
+// are used once: a start after a crash would otherwise bring back
+// readings from before a clock write made since.
+func (h *handle) restoreClockState() {
+	v, ok, err := h.st.Setting(clockReadingsKey)
+	if err != nil || !ok || h.clockTrack == nil {
+		return
+	}
+	if err := h.st.DeleteSetting(clockReadingsKey); err != nil {
+		slog.Warn("clock: the kept readings were not cleared", "err", err)
+	}
+	var ss []siteclock.Sample
+	if err := json.Unmarshal([]byte(v), &ss); err != nil {
+		slog.Warn("clock: ignoring the kept readings", "err", err)
+		return
+	}
+	h.clockTrack.Restore(ss, h.clk())
+}
+
+// saveClockReadings keeps the readings for the next start.
+func (h *handle) saveClockReadings() {
+	if h.clockTrack == nil {
+		return
+	}
+	ss := h.clockTrack.Keep()
+	if len(ss) == 0 {
+		return // the start cleared the kept ones
+	}
+	b, err := json.Marshal(ss)
+	if err != nil {
+		slog.Warn("clock: the kept readings were not kept", "err", err)
+		return
+	}
+	if err := h.st.SetSetting(clockReadingsKey, string(b)); err != nil {
+		slog.Warn("clock: the kept readings were not kept", "err", err)
+	}
+}
+
+// loadClockLast is the kept last write (false: none; an error: the
+// kept state could not be read, and the load is retried).
+func (h *handle) loadClockLast() (siteclock.LastWrite, bool, error) {
+	v, ok, err := h.st.Setting(clockLastKey)
+	if err != nil || !ok {
+		return siteclock.LastWrite{}, ok, err
+	}
+	var lw siteclock.LastWrite
+	if err := json.Unmarshal([]byte(v), &lw); err != nil {
+		slog.Warn("clock: ignoring the kept last write", "err", err)
+		return siteclock.LastWrite{}, false, nil
+	}
+	return lw, true, nil
+}
+
+// saveClockLast keeps the last write for the next start.
+func (h *handle) saveClockLast(lw siteclock.LastWrite) error {
+	b, err := json.Marshal(lw)
+	if err != nil {
+		return err
+	}
+	return h.st.SetSetting(clockLastKey, string(b))
 }
 
 // clockTolerance is the installer's clock tolerance (settings; the

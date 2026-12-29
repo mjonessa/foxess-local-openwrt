@@ -372,6 +372,7 @@ func (h *handle) buildMux(cfg *config.Config, tok *api.TokenStore) http.Handler 
 		info.Settings = h.set
 	}
 	h.clockSync = h.clockSyncer()
+	h.restoreClockState()
 	// read-only device scans (F8): operator-origin reads through the gateway
 	h.scanner = scan.New(scan.GatewayReader(h.gw, scanOrigin), h.clk)
 	h.notifier = notify.New(h.notifyTargets, h.clk, notify.WithOutbox(storeOutbox{h.st}), notify.WithJournal(api.NoticeJournal(h.st, h.bus)))

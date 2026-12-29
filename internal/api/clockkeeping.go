@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"strconv"
 	"time"
 
 	"foxesslocal/internal/siteclock"
@@ -25,6 +26,13 @@ func (s *Server) checkClockKeepingList() []Check {
 // journal).
 const clockKeepingStamp = "2006-01-02 15:04Z"
 
+// The ways a clock is off.
+const (
+	wayAhead   = "ahead"
+	wayAheadOf = "ahead of"
+	wayBehind  = "behind"
+)
+
 // clockKeepingCheck judges the automatic clock keeping: corrections
 // held, or the last one failed, warn; otherwise the last correction.
 func clockKeepingCheck(st siteclock.Status) Check {
@@ -33,6 +41,9 @@ func clockKeepingCheck(st siteclock.Status) Check {
 	case st.Held != "" && st.HostUnsynced:
 		c.Status, c.Detail = checkWarn, "corrections are held: "+st.Held
 		c.Fix = "Check this machine's time synchronisation (`timedatectl`). foxess-local reads systemd-timesyncd's mark of a synchronised clock, else the kernel's NTP state; the journal (`journalctl -u foxess-local`) says which it could not read."
+	case st.Held != "" && st.StoreUnread:
+		c.Status, c.Detail = checkWarn, "corrections are held: "+st.Held
+		c.Fix = "It is tried again every minute. If it does not clear, check this machine's disk and the journal (`journalctl -u foxess-local`)."
 	case st.Held != "":
 		c.Status, c.Detail = checkWarn, "corrections are held: "+st.Held
 		c.Fix = "See \"Clocks agree\": set the inverter's clock, or choose the right time zone."
@@ -46,8 +57,24 @@ func clockKeepingCheck(st siteclock.Status) Check {
 		}
 	default:
 		c.Detail = "no correction needed since " + st.Since.UTC().Format(clockKeepingStamp)
+		if st.Lead.Streak > 0 {
+			c.Detail += "; " + runText(st.Lead)
+		}
 	}
 	return c
+}
+
+// runText says the run of corrections the same way, when no last
+// correction is known (its summary says the run itself).
+func runText(l siteclock.Lead) string {
+	way := wayAhead
+	if l.Dir < 0 {
+		way = wayBehind
+	}
+	if l.Streak == 1 {
+		return "the last correction was for a clock running " + way
+	}
+	return "the clock has run " + way + " for " + strconv.Itoa(l.Streak) + " corrections in a row"
 }
 
 // landingText says how far a clock write landed from its aim: "30 ms
