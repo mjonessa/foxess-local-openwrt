@@ -153,13 +153,15 @@ table as last polled, up to 5 minutes old.
 `TestScheduleExpectHolds`, `TestScheduleExpectStale`,
 `TestScheduleExpectAlreadyHeld`, `TestScheduleExpectStaleMode`,
 `TestScheduleExpectNeverQueues`, `TestScheduleExpectStaleFlushes`,
-`TestScheduleExpectUnreadableBlock`, `TestExpectValidated`;
+`TestScheduleExpectUnreadableBlock`,
+`TestScheduleExpectUnreadableUnchanged`, `TestScheduleExpectBusy`,
+`TestExpectValidated`;
 `internal/store::TestForgetRegisters`;
 `internal/api::TestScheduleRevisionTwoClients`,
 `TestScheduleRevisionChains`, `TestScheduleRevisionSeesTheInverter`,
 `TestScheduleWithoutRevision`, `TestScheduleSaveAfterOverrideEnds`,
 `TestOverrideKeepsConcurrentChange`, `TestOverrideEndLeavesATakenGroup`,
-`TestOverrideEndsWithoutAnUnreadableBlock`,
+`TestOverrideEndsWithoutAnUnreadableBlock`, `TestUnreadableBlockIsAnnounced`,
 `TestOverrideRefusedAfterConflict`, `TestScheduleVerbatimRoundTrip`,
 `TestScheduleRevisionNotQueued`, `TestConflictKeepsNewerRegisters`,
 `TestSectionsOf`; `cmd/foxess-local::TestGwObsReadsPublishNothing`.

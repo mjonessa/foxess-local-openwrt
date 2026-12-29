@@ -250,6 +250,35 @@ func TestScheduleVerbatimRoundTrip(t *testing.T) {
 	checkProblem(t, h.do(t, httpPut, pathSchedule, RoleStandard, st.Schedule), http.StatusBadRequest, "invalid_value")
 }
 
+// TestUnreadableBlockIsAnnounced: a save that repeats every limit meets a
+// block the inverter no longer serves. It is refused once, the change is
+// announced, and the save works on the schedule as announced.
+func TestUnreadableBlockIsAnnounced(t *testing.T) {
+	h := liveHarness(t)
+	read := readSchedule(t, h)
+	sub := h.bus.Subscribe()
+	defer sub.Close()
+	h.inv.refuseRead(groupParamBase + groupParamStride*5)
+
+	rr := h.do(t, httpPut, pathSchedule, RoleStandard, read) // what it already holds
+	checkProblem(t, rr, http.StatusConflict, "schedule_changed")
+	if len(sub.Events()) == 0 {
+		t.Fatal("no config event: the revision changed")
+	}
+	ev, ok := (<-sub.Events()).Data.(ConfigEvent)
+	if !ok || ev.State.Schedule.Revision == read.Revision || ev.State.Schedule.Groups[5].ExportLimitW != nil {
+		t.Fatalf("announced %+v", ev.State.Schedule)
+	}
+	now := readSchedule(t, h)
+	if now.Revision != ev.State.Schedule.Revision {
+		t.Fatalf("/state has %q, announced %q", now.Revision, ev.State.Schedule.Revision)
+	}
+	rr = h.do(t, httpPut, pathSchedule, RoleStandard, edited(now, tm1300))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("on the announced schedule: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
 // TestOverrideEndsWithoutAnUnreadableBlock: a parameter block the store
 // knows is no longer served by the inverter. An override must still end:
 // its window would run again every day.

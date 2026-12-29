@@ -103,7 +103,7 @@ func (g *Gateway) ackEchoLocked(rt *rtCommand, echo frame.Frame) error {
 	}
 	if p[1]&exceptionBit != 0 && len(p) >= 3 {
 		code := int(p[2])
-		if len(rt.writes) == 0 && rt.skipUnreadable() {
+		if len(rt.writes) == 0 && rt.skipUnreadable(code) {
 			return g.readAnsweredLocked(rt)
 		}
 		if len(rt.writes) == 0 {
@@ -231,7 +231,7 @@ func (g *Gateway) injectReadLocked(rt *rtCommand) error {
 func (g *Gateway) startWritePhaseLocked(rt *rtCommand) error {
 	frs, wrs, err := writeFrames(rt.cmd, rt.current, g.envFn)
 	if err == nil && rt.cmd.Expect != "" {
-		rt.revision = rt.cmd.revisionIn(afterWrites(rt.current, frs))
+		rt.revision = ScheduleRevision(readerOf(afterWrites(rt.current, frs)))
 	}
 	if err == nil && g.skipUnchanged {
 		frs, wrs = changedWrites(rt.cmd.Kind, frs, wrs, rt.current)

@@ -113,23 +113,32 @@ func (c Command) expects(k int) bool {
 // Expect covers.
 func (c Command) revisionIn(cur map[uint16]uint16) string {
 	blocks, _ := revisionBlocks(c.Expect)
-	return revisionOver(func(addr int) (uint16, bool) {
-		v, ok := cur[regAddr(addr)]
-		return v, ok
-	}, blocks)
+	return revisionOver(readerOf(cur), blocks)
 }
 
+// readerOf looks registers up in cur.
+func readerOf(cur map[uint16]uint16) func(addr int) (uint16, bool) {
+	return func(addr int) (uint16, bool) {
+		v, ok := cur[regAddr(addr)]
+		return v, ok
+	}
+}
+
+// notServed is the highest Modbus exception code that says the inverter
+// does not have the registers (1 illegal function, 2 address, 3 value);
+// the others are of the moment (4 failure, 6 busy).
+const notServed = 3
+
 // skipUnreadable notes the pending read's registers as unreadable when
-// only the expected revision needs them; false when the write does. The
-// revision cannot match without them: the command ends as a conflict,
-// and a revision made without that block can.
-func (rt *rtCommand) skipUnreadable() bool {
-	if len(rt.reads) == 0 || rt.cmd.Kind != KindSchedule {
+// the inverter does not serve a parameter block the expected revision
+// covers. The revision cannot match without it: the command ends as a
+// conflict, and a revision made without that block can.
+func (rt *rtCommand) skipUnreadable(code int) bool {
+	if len(rt.reads) == 0 || rt.cmd.Kind != KindSchedule || code > notServed {
 		return false
 	}
 	r := rt.reads[0]
-	k := (r.addr - groupParamBase) / groupParamStride
-	if r.addr < groupParamBase || !rt.cmd.expects(k) || len(slotLimitPatches(rt.cmd, k)) > 0 {
+	if r.addr < groupParamBase || !rt.cmd.expects((r.addr-groupParamBase)/groupParamStride) {
 		return false
 	}
 	for i := range r.cnt {

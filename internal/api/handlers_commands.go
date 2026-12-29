@@ -316,9 +316,7 @@ func (s *Server) commandWorker(ctx context.Context, tk Token, cmd gateway.Comman
 	if out.waitErr == nil {
 		confirmed = confirmedOf(out.res)
 	}
-	if out.res.Conflict {
-		s.recordConflict(out.res)
-	}
+	s.recordConflict(out.res)
 	s.auditCommand(tk, auditSummary(summary, out.res), confirmed)
 	done <- out
 }
@@ -326,10 +324,12 @@ func (s *Server) commandWorker(ctx context.Context, tk Token, cmd gateway.Comman
 // recordConflict keeps the table that caused a conflict in the store, as
 // a settings poll would: the next GET /state has it instead of the one
 // last polled. A register recorded since the reads began (a cloud write)
-// is newer and stays; one the inverter no longer serves is forgotten.
+// is newer and stays; one the inverter no longer serves is forgotten
+// (after any command that found it so). It does nothing for the others.
 func (s *Server) recordConflict(res gateway.Result) {
 	if len(res.Unreadable) > 0 {
 		s.st.ForgetRegisters(res.Unreadable)
+		s.publishState(SectionSchedule) // the revision leaves them out now
 	}
 	regs := slices.DeleteFunc(res.Registers, func(rv gateway.RegisterValue) bool {
 		_, ts, ok, err := s.st.RegisterRead(int(rv.Addr))

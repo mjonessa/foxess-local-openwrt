@@ -335,6 +335,51 @@ func (d device) block(r readReq) map[int]uint16 {
 	return vals
 }
 
+// TestScheduleExpectUnreadableUnchanged: the inverter holds what is asked
+// for, but no longer serves a block of the revision: acknowledged, with
+// a revision of what could be read, so that the next edit is guarded.
+func TestScheduleExpectUnreadableUnchanged(t *testing.T) {
+	clk := &vclock{now: fixedNow()}
+	gw, _ := newWearGW(t, clk, WithSkipUnchanged())
+	d := deviceOf(1, 6)
+	c := baseSchedule()
+	c.Expect = d.revision()
+	id, err := gw.Submit(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := d.refusing(t, gw, id, c, groupParamAddr(5))
+	if want := deviceOf(1).revision(); !res.Unchanged || res.Revision != want || len(res.Unreadable) == 0 {
+		t.Fatalf("%+v, want unchanged at %q", res, want)
+	}
+}
+
+// TestScheduleExpectBusy: "device busy" says nothing about the block: the
+// command fails like any other read, and nothing is forgotten.
+func TestScheduleExpectBusy(t *testing.T) {
+	clk := &vclock{now: fixedNow()}
+	gw, _ := newWearGW(t, clk, WithSkipUnchanged())
+	d := deviceOf(1)
+	c := baseSchedule()
+	c.Expect = d.revision()
+	id, err := gw.Submit(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range scheduleReads(c) {
+		answer := readRespPDU(r.cnt, d.block(r))
+		if r.addr == groupParamAddr(0) {
+			answer = []byte{fnUnit, fnRead | exceptionBit, 6}
+		}
+		if ack(gw, id, answer) != nil {
+			break
+		}
+	}
+	if res := waitRes(t, gw, id); res.Status != StatusFailed || res.Conflict || len(res.Unreadable) != 0 {
+		t.Fatalf("%+v, want a plain failure", res)
+	}
+}
+
 // refusing answers c's reads, the one at addr with exception 2, until the
 // command ends.
 func (d device) refusing(t *testing.T, gw *Gateway, id string, c Command, addr int) Result {
@@ -371,7 +416,15 @@ func TestScheduleExpectUnreadableBlock(t *testing.T) {
 		t.Fatalf("%+v, want a conflict naming group 6's block", res)
 	}
 
-	setSlot(&c, 6, SlotExportLimit, 0) // now the write itself needs the block
+	setSlot(&c, 6, SlotExportLimit, 0) // the client sends the limit back, too
+	if id, err = gw.Submit(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if res := d.refusing(t, gw, id, c, groupParamAddr(5)); !res.Conflict || len(res.Unreadable) == 0 {
+		t.Fatalf("%+v, want a conflict with its limit in the write", res)
+	}
+
+	c.Expect = "" // without a revision, the limit cannot be written: a failure
 	if id, err = gw.Submit(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}

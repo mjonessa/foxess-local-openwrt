@@ -27,8 +27,8 @@ type Result struct {
 	// Conflict: failed because the inverter's table is no longer the one
 	// the command expected (Command.Expect); nothing was written.
 	Conflict bool
-	// Unreadable: on a Conflict, the registers the expected revision
-	// covers that the inverter refused to read.
+	// Unreadable: the registers the expected revision covers that the
+	// inverter does not serve.
 	Unreadable []int
 	// Revision is the table's revision after an acked command that had
 	// an Expect: the next edit's.
@@ -142,9 +142,9 @@ func terminal(s Status) bool {
 
 // result lifts the terminal outcome for Wait.
 func (rt *rtCommand) result() Result {
-	res := Result{ID: rt.id, Kind: rt.cmd.Kind, Origin: rt.cmd.Origin, Status: rt.status, Detail: rt.detail, Unchanged: rt.unchanged, Refused: rt.refused, Conflict: rt.conflict}
+	res := Result{ID: rt.id, Kind: rt.cmd.Kind, Origin: rt.cmd.Origin, Status: rt.status, Detail: rt.detail, Unchanged: rt.unchanged, Refused: rt.refused, Conflict: rt.conflict, Unreadable: rt.unreadable}
 	if rt.conflict {
-		res.Registers, res.Unreadable = scheduleRegisters(rt.current), rt.unreadable
+		res.Registers = scheduleRegisters(rt.current)
 		res.SentAt, res.AnsweredAt = rt.startedAt, rt.readAnsweredAt
 	}
 	if rt.status == StatusAcked {
