@@ -142,7 +142,9 @@ func (h *handle) saveClockReadings() {
 }
 
 // loadClockLast is the kept last write (false: none; an error: the
-// kept state could not be read, and the load is retried).
+// kept state could not be read, and the load is retried). A damaged one
+// cannot be dated: the hourly limit counts from now, and the next write
+// replaces it. (Retrying would hold corrections for good.)
 func (h *handle) loadClockLast() (siteclock.LastWrite, bool, error) {
 	v, ok, err := h.st.Setting(clockLastKey)
 	if err != nil || !ok {
@@ -150,8 +152,8 @@ func (h *handle) loadClockLast() (siteclock.LastWrite, bool, error) {
 	}
 	var lw siteclock.LastWrite
 	if err := json.Unmarshal([]byte(v), &lw); err != nil {
-		slog.Warn("clock: ignoring the kept last write", "err", err)
-		return siteclock.LastWrite{}, false, nil
+		slog.Warn("clock: the kept last write is damaged; the next correction waits an hour", "err", err)
+		return siteclock.LastWrite{At: h.clk()}, true, nil
 	}
 	return lw, true, nil
 }

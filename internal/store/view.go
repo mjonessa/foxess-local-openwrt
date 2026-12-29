@@ -117,6 +117,24 @@ func (v *view) setRegs(ts time.Time, addr int, vals []uint16) []int {
 	return changed
 }
 
+// setRegsAsOf is setRegs leaving the registers recorded after ts.
+func (v *view) setRegsAsOf(ts time.Time, addr int, vals []uint16) []int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	var changed []int
+	for i, x := range vals {
+		old, ok := v.regs[addr+i]
+		if ok && old.ts.After(ts) {
+			continue
+		}
+		if !ok || old.v != x {
+			changed = append(changed, addr+i)
+		}
+		v.regs[addr+i] = regVal{v: x, ts: ts}
+	}
+	return changed
+}
+
 // forgetRegs drops registers.
 func (v *view) forgetRegs(addrs []int) {
 	v.mu.Lock()

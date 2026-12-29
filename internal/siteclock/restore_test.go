@@ -236,3 +236,41 @@ func TestSyncerFailedWriteNotRestored(t *testing.T) {
 		t.Fatalf("last %+v writes %v, want no warning and no write within the hour", st.Last, m.writes)
 	}
 }
+
+// TestSyncerRetriesFailedSave: the store could not take the last write (a
+// full disk). It is saved once it can be, without waiting for the next
+// correction: a restart before that would forget the hourly limit.
+func TestSyncerRetriesFailedSave(t *testing.T) {
+	m := &inverterSim{oneWay: 20 * time.Millisecond}
+	m.zone, _ = Zone("Australia/Melbourne")
+	m.now = time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	m.setAt, m.base = m.now.Add(-2*time.Hour), 31*time.Second
+	s := m.syncer(30 * time.Second)
+	fail := errors.New("disk full")
+	calls := 0
+	var saved LastWrite
+	s.SaveLast = func(l LastWrite) error {
+		calls++
+		if fail == nil {
+			saved = l
+		}
+		return fail
+	}
+	s.Tick(context.Background())
+	if len(m.writes) != 1 || calls != 1 {
+		t.Fatalf("%d writes, %d saves, want one of each", len(m.writes), calls)
+	}
+	m.now = m.now.Add(SyncEvery)
+	s.Tick(context.Background())
+	fail = nil
+	m.now = m.now.Add(SyncEvery)
+	s.Tick(context.Background())
+	if saved.Last == nil || !saved.At.Equal(saved.Last.At) {
+		t.Fatalf("saved %+v after the disk recovered, want the write", saved)
+	}
+	m.now = m.now.Add(SyncEvery)
+	s.Tick(context.Background())
+	if calls != 3 {
+		t.Fatalf("%d saves, want no more once it is kept", calls)
+	}
+}

@@ -231,9 +231,11 @@ func (s *Syncer) keepLast() {
 		lw.Landing = &l
 	}
 	s.mu.Unlock()
-	if err := s.SaveLast(lw); err != nil {
-		s.logger().Warn("clock: the last write was not kept", "err", err)
+	err := s.SaveLast(lw)
+	if err != nil && !s.lastUnsaved { // logged once, not every tick
+		s.logger().Warn("clock: the last write was not kept; trying again", "err", err)
 	}
+	s.lastUnsaved = err != nil
 }
 
 // loadLead reads the kept run once, falling back to the run kept

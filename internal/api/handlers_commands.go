@@ -9,7 +9,6 @@ import (
 	"math"
 	"net/http"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -335,16 +334,12 @@ func (s *Server) recordConflict(res gateway.Result) {
 	if !res.Conflict {
 		return
 	}
-	regs := slices.DeleteFunc(slices.Clone(res.Registers), func(rv gateway.RegisterValue) bool {
-		_, ts, ok, err := s.st.RegisterRead(int(rv.Addr))
-		return err == nil && ok && ts.After(res.SentAt)
-	})
-	for len(regs) > 0 {
+	for regs := res.Registers; len(regs) > 0; {
 		vals := []uint16{regs[0].Value}
 		for len(vals) < len(regs) && int(regs[len(vals)].Addr) == int(regs[0].Addr)+len(vals) {
 			vals = append(vals, regs[len(vals)].Value)
 		}
-		s.st.RecordRegisters(res.SentAt, int(regs[0].Addr), vals)
+		s.st.RecordRegistersAsOf(res.SentAt, int(regs[0].Addr), vals)
 		regs = regs[len(vals):]
 	}
 }

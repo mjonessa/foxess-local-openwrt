@@ -156,7 +156,7 @@ table as last polled, up to 5 minutes old.
 `TestScheduleExpectUnreadableBlock`,
 `TestScheduleExpectUnreadableUnchanged`, `TestScheduleExpectBusy`,
 `TestExpectValidated`;
-`internal/store::TestForgetRegisters`;
+`internal/store::TestForgetRegisters`, `TestRecordRegistersAsOf`;
 `internal/api::TestScheduleRevisionTwoClients`,
 `TestScheduleRevisionChains`, `TestScheduleRevisionSeesTheInverter`,
 `TestScheduleWithoutRevision`, `TestScheduleSaveAfterOverrideEnds`,

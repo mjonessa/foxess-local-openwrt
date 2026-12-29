@@ -139,6 +139,7 @@ type regItem struct {
 	ts   time.Time
 	addr int
 	vals []uint16
+	asOf bool // leave the registers recorded since ts (RecordRegistersAsOf)
 }
 
 // RecordRegisters enqueues one holding-register block read starting at
@@ -151,7 +152,24 @@ func (s *Store) RecordRegisters(ts time.Time, addr int, vals []uint16) {
 	if !s.checkOpen("RecordRegisters") {
 		return
 	}
-	changed := s.recordRegs(ts, addr, vals)
+	s.announce(s.recordRegs(ts, addr, vals))
+}
+
+// RecordRegistersAsOf is RecordRegisters for a read taken at ts and
+// recorded late: a register recorded since then keeps its newer value,
+// in memory and in the database.
+func (s *Store) RecordRegistersAsOf(ts time.Time, addr int, vals []uint16) {
+	if !s.checkOpen("RecordRegistersAsOf") {
+		return
+	}
+	changed := s.view.setRegsAsOf(ts, addr, vals)
+	s.enqueue(regItem{ts: ts, addr: addr, vals: append([]uint16(nil), vals...), asOf: true})
+	s.announce(changed)
+}
+
+// announce reports registers a read changed to the OnRegisterReadChange
+// hook.
+func (s *Store) announce(changed []int) {
 	if hook := s.readChange.Load(); hook != nil && len(changed) > 0 {
 		(*hook)(changed)
 	}
@@ -587,8 +605,9 @@ func applyRegs(tx *sql.Tx, it regItem) error {
 	for i, v := range it.vals {
 		if _, err := tx.Exec(`
 			INSERT INTO registers(addr, value, ts) VALUES (?, ?, ?)
-			ON CONFLICT(addr) DO UPDATE SET value = excluded.value, ts = excluded.ts`,
-			it.addr+i, int(v), encTS(it.ts)); err != nil {
+			ON CONFLICT(addr) DO UPDATE SET value = excluded.value, ts = excluded.ts
+			WHERE NOT ? OR registers.ts <= excluded.ts`,
+			it.addr+i, int(v), encTS(it.ts), it.asOf); err != nil {
 			return err
 		}
 	}

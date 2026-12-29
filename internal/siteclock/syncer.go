@@ -70,6 +70,7 @@ type Syncer struct {
 	Sleep func(ctx context.Context, d time.Duration) bool
 
 	lastWrite   time.Time // when the last write reached the wire: the hourly gap anchor
+	lastUnsaved bool      // SaveLast failed: tried again every tick
 	clockLoaded bool
 	leadLoaded  bool
 
@@ -241,6 +242,9 @@ func (s *Syncer) begin(now time.Time) bool {
 		s.status.Since = now
 	}
 	s.mu.Unlock()
+	if s.lastUnsaved {
+		s.keepLast()
+	}
 	return s.loadClockState()
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -160,4 +161,31 @@ func TestClockReadingsKeptByShutdown(t *testing.T) {
 	_, ok, err := h.st.Setting(clockReadingsKey)
 	require.NoError(t, err)
 	require.False(t, ok, "the kept readings are still there for a start after a crash")
+}
+
+// TestClockDamagedLastWrite: the kept last write cannot be decoded. When
+// it was is not known, so the hourly limit counts from now; the next
+// correction then replaces the damaged value.
+func TestClockDamagedLastWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	now := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	h, s := clockProcess(t, path, &now)
+	require.NoError(t, h.st.SetSetting(clockLastKey, `{"at":"2026-`))
+	tick := func() {
+		now = now.Add(time.Minute)
+		readClock(h, now)
+		s.Tick(t.Context())
+	}
+	tick()
+	tick()
+	require.Nil(t, s.Status().Last, "corrected within the hour of a write it cannot date")
+	now = now.Add(time.Hour)
+	tick()
+	require.NotNil(t, s.Status().Last, "never corrects again")
+	_, ok, err := h.loadClockLast()
+	require.NoError(t, err)
+	require.True(t, ok)
+	v, _, err := h.st.Setting(clockLastKey)
+	require.NoError(t, err)
+	require.True(t, json.Valid([]byte(v)), "still damaged: %s", v)
 }
