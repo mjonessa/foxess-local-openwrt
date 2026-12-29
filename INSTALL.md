@@ -317,6 +317,46 @@ location /foxess/ {
 The API is then at `/foxess/api/v1`, which is the base URL to give Home
 Assistant or other clients.
 
+## Backups
+
+`foxess-local backup` writes one `.tar.gz` holding a consistent copy of the database (safe to run while the service is up), the token store, the certificate manifest and its files, your settings, and `config.toml`, with a manifest recording each file's SHA-256. The archive holds private keys and token hashes and is **not encrypted** — keep it somewhere only you can read, and never send it to the cloud or a public place.
+
+```bash
+sudo -u foxess /usr/local/bin/foxess-local backup -config /etc/foxess-local/config.toml /var/backups/foxess-local-$(date +%Y%m%d-%H%M).tar.gz
+```
+
+It refuses to overwrite an existing file, so each run makes a new one; prune old ones yourself. Schedule it daily with a systemd timer or cron, for example (as `foxess`):
+
+```ini
+# /etc/systemd/system/foxess-local-backup.service
+[Unit]
+Description=Back up foxess-local state
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/foxess-local backup -config /etc/foxess-local/config.toml /var/backups/foxess-local-%Y%m%d.tar.gz
+
+# /etc/systemd/system/foxess-local-backup.timer
+[Unit]
+Description=Daily foxess-local backup
+[Timer]
+OnCalendar=daily
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+or a cron line (`30 3 * * * foxess /usr/local/bin/foxess-local backup -config /etc/foxess-local/config.toml /var/backups/foxess-local-$(date +\%Y\%m\%d).tar.gz`).
+
+**Restoring** validates the whole archive (manifest, hashes, database integrity and schema age) before changing anything, and refuses to run while the service is up. Stop it first, then:
+
+```bash
+sudo systemctl stop foxess-local
+sudo -u foxess /usr/local/bin/foxess-local restore -config /etc/foxess-local/config.toml /path/to/backup.tar.gz
+sudo systemctl start foxess-local
+```
+
+On a new machine, install foxess-local first, then restore the same way (use the new machine's config path with `-config`); the backed-up `config.toml` is written *beside* the current one as `config.toml.restored-<timestamp>` for you to review and adopt, never over it. Restoring over existing data needs `-force`, which keeps the replaced files aside under a timestamped `.foxess-pre-restore-*` directory first.
+
 ## Uninstall
 
 ```bash

@@ -721,6 +721,9 @@ func migrateStep(db *sql.DB, version int, ddl string) error {
 	return nil
 }
 
+// LatestSchemaVersion is the newest schema this binary knows.
+const LatestSchemaVersion = 16
+
 // snapshotHeadroom is the free space kept beyond a pre-migration copy.
 const snapshotHeadroom = 64 << 20
 

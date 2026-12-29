@@ -53,7 +53,7 @@ const certFileMode = 0o600
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: foxess-local run|config|doctor|version|upgrade|verify-release|tokens|certgen|emudhra-check [flags]")
+		fmt.Fprintln(os.Stderr, "usage: foxess-local run|config|doctor|version|upgrade|verify-release|tokens|certgen|emudhra-check|backup|restore [flags]")
 		os.Exit(exitUsage)
 	}
 	switch os.Args[1] {
@@ -65,6 +65,10 @@ func main() {
 		os.Exit(certgenRun(os.Args[2:]))
 	case "emudhra-check":
 		os.Exit(emudhraCheck(os.Args[2:]))
+	case "backup":
+		os.Exit(backupRun(os.Args[2:]))
+	case "restore":
+		os.Exit(restoreRun(os.Args[2:]))
 	case "tokens":
 		os.Exit(tokensCmd(os.Args[2:]))
 	case "version":
