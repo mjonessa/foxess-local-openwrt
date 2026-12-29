@@ -20,8 +20,27 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+### Added
+
+- `foxess-local backup` and `foxess-local restore`: the database,
+  tokens, certificates, settings and config in one file. A backup runs
+  while the service does; a restore checks the file first and replaces
+  everything or nothing. INSTALL.md shows a daily timer.
+
 ### Changed
 
+- New installs need a token to read anything (`[access]
+  public_read_only = false`). Existing installs keep their setting.
+- The inverter's serial number needs a token, on the API and on the
+  live event stream. Home Assistant's foxess-control integration uses
+  it to recognise the inverter: give the integration a token.
+  Assistants connected over MCP never get it.
+- The installer checks the release's signature before it runs the
+  binary, so `SHA256SUMS` and `SHA256SUMS.minisig` must be next to it.
+  `--allow-unsigned` is for a binary you built yourself.
+- Live update streams are shared out: one device can no longer use up
+  every stream and lock out Home Assistant or your browser.
+- Updated libraries: SQLite (3.46 to a current version), TOML.
 - The gate no longer lets the inverter reach time servers (NTP) or this
   machine's DNS resolver. The inverter needs neither, and each was a way
   out of the gate. `ALLOW_NTP=1` or `ALLOW_DNS=1` in
@@ -34,6 +53,8 @@ version; anything else bumps the patch version.
 
 ### Fixed
 
+- The command that checks a download works with minisign 2, which looks
+  for the signature under another name.
 - Stopping the service now ends its background work and running
   commands before the database closes: a stop at the wrong moment could
   crash instead.
@@ -46,6 +67,14 @@ version; anything else bumps the patch version.
 
 ### Security
 
+- The installer no longer runs the installed app as root to read its
+  version. The app's own user can change that file, so a compromised app
+  could have gained root at the next installer run.
+- A problem report no longer contains token names, real dates, or IPv6
+  and MAC addresses in its event list.
+- The cloud simulator (off by default) gives out its web token only to
+  callers with the API key. Its writes are in the activity log, and are
+  refused while a schedule override is active.
 - Another device on your network can no longer pose as the inverter by
   connecting to the inverter port (14431) on this machine. It could take
   over the session, receive every command and feed in false readings.

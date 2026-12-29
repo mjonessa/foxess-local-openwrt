@@ -65,7 +65,7 @@ func collectCitationProblems(root string, defs map[string][]string) []string {
 			return err
 		}
 		if d.IsDir() {
-			return nil
+			return skipDir(root, path, d)
 		}
 		if relp := rel(root, path); strings.HasPrefix(relp, "internal/docscheck/") || !citable(relp) {
 			return nil
@@ -78,6 +78,15 @@ func collectCitationProblems(root string, defs map[string][]string) []string {
 		return nil
 	})
 	return problems
+}
+
+// skipDir leaves out what is not this checkout's own source: other
+// worktrees (.worktrees), caches and git's files. .github is ours.
+func skipDir(root, path string, d fs.DirEntry) error {
+	if path != root && strings.HasPrefix(d.Name(), ".") && d.Name() != ".github" {
+		return filepath.SkipDir
+	}
+	return nil
 }
 
 func citationProblems(root, path string, data []byte, defs map[string][]string) []string {
@@ -123,7 +132,10 @@ func collectTests(root string) map[string][]string {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || !strings.HasSuffix(path, "_test.go") {
+		if d.IsDir() {
+			return skipDir(root, path, d)
+		}
+		if !strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
 		data, rerr := os.ReadFile(path) //nolint:gosec // G304: walking a fixed repo root

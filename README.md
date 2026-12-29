@@ -55,8 +55,8 @@ flowchart LR
 ```
 
 - **Gate** (C-007): default-deny on the inverter's source IP. Only the
-  tproxied cloud channel, DNS (local resolver, observation only), and NTP
-  pass; everything else drops + logs.
+  tproxied cloud channel passes; everything else drops + logs. DNS (to a
+  local resolver) and NTP are opt-ins in `gate.env`.
 - **Frame service**: sole decoder. c2s is recorded; every s2c frame passes
   one policy decision (C-001: upstream→inverter is deny-all except `full`
   mode, an active maintenance window, and read requests in
@@ -100,7 +100,7 @@ deleted; one window stops recording at `retention.capture_max_mb`
 
 | Surface | Runs as | Privilege |
 |---|---|---|
-| Egress gate (nftables + TPROXY) | root units, fixed checked-in scripts | blocks everything the inverter sends except its cloud channel (handed to the app), DNS and NTP; fails closed from early boot |
+| Egress gate (nftables + TPROXY) | root units, fixed checked-in scripts | blocks everything the inverter sends except its cloud channel (handed to the app); lets nobody else reach the inverter listener; fails closed from early boot |
 | Gate check (every 5 min) | root | re-applies the gate if rules vanish; alerts in the journal |
 | The app | unprivileged `foxess` user | `CAP_NET_ADMIN` only (the TPROXY listener), systemd-sandboxed, writes only its state directory |
 | Web UI and API (:18080) | the app | LAN sources only; every write needs a token with the right role (read-only < standard < expert < installer) |
@@ -148,7 +148,7 @@ All optional. Paths derive from `state_dir` unless set explicitly.
 | `tls.identity_hint` | `true` | present the captured cloud leaf identity on local sessions; prox's live mirror overrides it whenever an upstream observation exists, so the baked identity fills the flows mirroring cannot serve; the dialed IP is unioned into the SANs |
 | `server.inverter_listen` | `0.0.0.0:14431` | TPROXY listener; port must equal the gate's tproxy target |
 | `server.http_listen` | `0.0.0.0:18080` | REST/UI listener |
-| `access.public_read_only` | `true` | unauthenticated GET floor (the dashboard) |
+| `access.public_read_only` | `true` | unauthenticated GET floor (the dashboard, without the serial number); the installer writes `false` on a new install |
 | `access.public_all_pages` | `false` | unauthenticated sessions may also open the other pages (read-only); off: dashboard only, no page tabs |
 | `net.allow_public` | `false` | LAN-source guard |
 | `net.extra_allowed` | `[]` | extra allowed source CIDRs |

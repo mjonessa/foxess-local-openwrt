@@ -50,7 +50,8 @@
 #   4. journald capped at 48 MB on flash
 #   5. Wi-Fi power saving off on the client connection: the inverter's
 #      traffic arrives over it
-#   6. IPv4 forwarding on (the inverter's NTP passes through the gate)
+#   6. IPv4 forwarding on (needed only if gate.env opts the inverter's
+#      NTP in, ALLOW_NTP=1)
 #   7. TPROXY: the stock kernel has no TPROXY support, which the gate
 #      needs. The modules are built here, on the stick, from the
 #      kernel.org source of the running kernel's version (checksum

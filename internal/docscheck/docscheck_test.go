@@ -48,6 +48,29 @@ func TestCheckFixtures(t *testing.T) {
 	}
 }
 
+// TestCheckSkipsOtherCheckouts: a worktree or cache below the root may
+// hold another branch's files.
+func TestCheckSkipsOtherCheckouts(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"docs/knowledge/c.md":  "### C-001: one\n",
+		".worktrees/b/x.md":    "cites C-777\n",
+		".cache/y.go":          "// C-778\n",
+		".github/workflow.yml": "# C-779\n",
+	} {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := Check(root); len(got) != 1 || !strings.Contains(got[0], "C-779") {
+		t.Fatalf("want only .github's C-779, got %v", got)
+	}
+}
+
 func TestCheckDoesNotScanFixtures(t *testing.T) {
 	// The fixture trees themselves contain deliberate defects; the
 	// real-tree run must not see them (Check skips its own package).

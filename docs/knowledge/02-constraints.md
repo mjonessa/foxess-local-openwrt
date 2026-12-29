@@ -39,12 +39,12 @@ Invariants that must hold across all implementations. C-001…C-006 were ratifie
 
 ### C-007: Default-deny inverter egress (network layer)
 **Kind**: state
-**Statement**: no new flow from the inverter's source IP may reach a destination outside the LAN unless it matches the egress gate's allowlist (DNS → local resolver, NTP, tproxied cloud-channel ports); firmware/OTA and all other flows are dropped and logged.
+**Statement**: no new flow from the inverter's source IP may reach a destination outside the LAN unless it matches the egress gate's allowlist: the tproxied cloud-channel ports, and nothing else by default. The owner can opt in the inverter's DNS to the local resolver (`ALLOW_DNS=1`) and NTP (`ALLOW_NTP=1`) in `gate.env`. Firmware/OTA and all other flows are dropped and logged. Nor may another machine reach the inverter listener except through the gate's redirect (amended by the owner on 2026-12-29: DNS and NTP were always allowed before, and each is a way out).
 **Priority enforced**: P-001
 **Rationale**: while the inverter has any uncontrolled channel to the cloud, C-001/C-002 are only half-enforced — a message-level policy cannot cover flows that never reach the app. The gate removes the channel itself, which is what makes "blocked by default" airtight rather than policy-dependent.
 **Violation consequence**: inverter telemetry or a firmware/OTA pull reaches the real cloud without policy; the local system is nominally in the path and actually bypassed — and (if the rules are lost, DEF-003) this can happen silently.
-**Traces**: D-013; runbook 1a (gate deploy: default-deny + tproxy scoped to the inverter src IP) / 1b (swap + verification: the inverter's 14431 flow terminates on our frame service's listener, other flows appear as logged drops); plan 2 (rule persistence + non-local-dest flow detection, DEF-003 — runbook 1a.2 from day one); DEF-006 (rootless upgrades: socket activation per D-015 — the prox listener-injection seam is the blocker).
-**Red-proof**: host-level enforcement — no unit-test surface; the falsifying check is runbook 1a/1b verification (n/a before then).
+**Traces**: D-013; `deploy::TestGateDropsDNSAndNTPByDefault`, `deploy::TestGateDropsDirectConnections`, `deploy::TestGateTproxyDelivers`, `cmd/foxess-local::TestAdmitGated`; runbook 1a (gate deploy: default-deny + tproxy scoped to the inverter src IP) / 1b (swap + verification: the inverter's 14431 flow terminates on our frame service's listener, other flows appear as logged drops); plan 2 (rule persistence + non-local-dest flow detection, DEF-003 — runbook 1a.2 from day one); DEF-006 (rootless upgrades: socket activation per D-015 — the prox listener-injection seam is the blocker).
+**Red-proof**: the gate tests load the real rules in a network namespace and send traffic through them; on the host, runbook 1a/1b verification.
 
 ### C-008: Writes need write-grade evidence for the identified device
 **Kind**: state
