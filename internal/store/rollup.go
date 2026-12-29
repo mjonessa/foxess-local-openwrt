@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -11,10 +12,24 @@ import (
 // bucketLen is the rollup period (15 minutes, UTC-aligned).
 const bucketLen = 15 * time.Minute
 
+// maxSampleGap caps how long one sample counts: three poll intervals,
+// so a missed poll or two still adds up while an outage does not.
+// nominalGap is the newest sample's, whose successor is yet to come.
+const (
+	maxSampleGap = 15 * time.Second
+	nominalGap   = 5 * time.Second
+)
+
+// rollupMaxAge bounds how far back the first rollup reaches: rows with
+// a 1970 clock (no battery, before NTP) must not make it walk every
+// bucket since epoch. Older buckets are left un-rolled (retention
+// horizons are ~365 days).
+const rollupMaxAge = 370 * 24 * time.Hour
+
 // Agg is one rollup row: per-series stats of all samples in
-// [TS, TS+bucketLen). Wh values use a fixed 5 s per sample (the device's
-// telemetry cadence — a window with missing samples overstates Wh by at
-// most the missing fraction).
+// [TS, TS+bucketLen). Wh values hold each sample until the next one
+// (also across the bucket's end, so nothing is lost between two
+// buckets), for at most maxSampleGap.
 type Agg struct {
 	TS time.Time
 	// per series: avg/min/max W and energy Wh.
@@ -125,6 +140,9 @@ func (s *Store) windowAgg(from, to time.Time) (Agg, bool, error) {
 	if err := s.rdb.QueryRow(socEstWindowSQL, encTS(from), encTS(to)).Scan(&a.SocEst); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return Agg{}, false, fmt.Errorf("store: window soc estimate: %w", err)
 	}
+	if err := s.windowEnergy(&a, from, to); err != nil {
+		return Agg{}, false, err
+	}
 	a.TS = from
 	a.SocLast = soc
 	a.N = n
@@ -165,6 +183,84 @@ func upsertArgs(bucket int64, a Agg) []any {
 	}
 }
 
+// powers are one sample's readings in W.
+type powers struct {
+	sol, haus, grid, batt int
+	meter2                sql.NullInt64
+}
+
+// energy sums power over time, in Ws.
+type energy struct {
+	sol, haus, gridImp, gridExp, battChg, battDis, meter2Gen float64
+	meter2                                                   bool
+}
+
+func (e *energy) add(p powers, held time.Duration) {
+	sec := min(max(held, 0), maxSampleGap).Seconds()
+	e.sol += float64(p.sol) * sec
+	e.haus += float64(p.haus) * sec
+	e.gridImp += float64(max(p.grid, 0)) * sec
+	e.gridExp += float64(max(-p.grid, 0)) * sec
+	e.battChg += float64(max(p.batt, 0)) * sec
+	e.battDis += float64(max(-p.batt, 0)) * sec
+	if p.meter2.Valid {
+		e.meter2 = true
+		e.meter2Gen += float64(max(-p.meter2.Int64, 0)) * sec
+	}
+}
+
+// store sets a's Wh values.
+func (e *energy) store(a *Agg) {
+	wh := func(ws float64) int { return int(math.Round(ws / time.Hour.Seconds())) }
+	a.SolWh, a.HausWh = wh(e.sol), wh(e.haus)
+	a.GridImpWh, a.GridExpWh = wh(e.gridImp), wh(e.gridExp)
+	a.BattChgWh, a.BattDisWh = wh(e.battChg), wh(e.battDis)
+	a.Meter2GenWh = sql.NullInt64{Int64: int64(wh(e.meter2Gen)), Valid: e.meter2}
+}
+
+// windowEnergy sets the Wh values of the samples in [from, to).
+func (s *Store) windowEnergy(a *Agg, from, to time.Time) (err error) {
+	rows, err := s.rdb.Query(`SELECT ts, sol, haus, grid, batt, meter2 FROM telemetry
+		WHERE ts >= ? AND ts < ? ORDER BY ts, rowid`, encTS(from), encTS(to.Add(maxSampleGap)))
+	if err != nil {
+		return fmt.Errorf("store: window energy: %w", err)
+	}
+	defer func() { err = errors.Join(err, closeRows(rows, rows.Err())) }()
+	var (
+		sum    energy
+		prev   powers
+		prevTS time.Time
+	)
+	for rows.Next() {
+		var tsText string
+		var p powers
+		if err := rows.Scan(&tsText, &p.sol, &p.haus, &p.grid, &p.batt, &p.meter2); err != nil {
+			return fmt.Errorf("store: window energy: %w", err)
+		}
+		ts, err := decTS(tsText)
+		if err != nil {
+			return err
+		}
+		if !prevTS.IsZero() {
+			sum.add(prev, ts.Sub(prevTS))
+		}
+		prev, prevTS = p, ts
+		if !ts.Before(to) { // the first of the next window: its own time is not ours
+			sum.store(a)
+			return nil
+		}
+	}
+	if !prevTS.IsZero() {
+		held := nominalGap
+		if s.now().Sub(prevTS) > maxSampleGap+nominalGap { // the next is long overdue
+			held = maxSampleGap
+		}
+		sum.add(prev, held)
+	}
+	sum.store(a)
+	return nil
+}
+
 // lastBucket is the rollup watermark (0 when no buckets exist).
 func (s *Store) lastBucket() (int64, error) {
 	var last sql.NullInt64
@@ -191,6 +287,10 @@ func (s *Store) firstBucket(last int64) (time.Time, bool, error) {
 	t, err := decTS(minTS.String)
 	if err != nil {
 		return time.Time{}, false, err
+	}
+	floor := s.now().Add(-rollupMaxAge).Truncate(bucketLen)
+	if b := t.Truncate(bucketLen); b.Before(floor) {
+		return floor, true, nil
 	}
 	return t.Truncate(bucketLen), true, nil
 }

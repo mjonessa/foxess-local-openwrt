@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"time"
 
 	"github.com/nicois/prox/pkg/capture"
+	"modernc.org/sqlite"
 
 	"foxesslocal/internal/frame"
 )
@@ -27,7 +30,12 @@ import (
 const (
 	flushInterval = 250 * time.Millisecond
 	maxPending    = 10_000
-	classTele     = frame.KindTele
+	// dropSlack is how far past maxPending a failing store's backlog may
+	// grow between two trims.
+	dropSlack = 1_000
+	// retryAfter is the pause between attempts while writes fail.
+	retryAfter = 5 * time.Second
+	classTele  = frame.KindTele
 )
 
 // Decision is a frame's verdict (the frames.decision column).
@@ -119,7 +127,9 @@ type socEstItem struct {
 // RecordSocEstimate enqueues the SoC estimate, in 0.01 %, computed for
 // the telemetry sample of connID at ts (D-028).
 func (s *Store) RecordSocEstimate(connID string, ts time.Time, centiPct int) {
-	s.checkOpen("RecordSocEstimate")
+	if !s.checkOpen("RecordSocEstimate") {
+		return
+	}
 	s.enqueue(socEstItem{connID: connID, ts: ts, centi: centiPct})
 }
 
@@ -138,7 +148,9 @@ type regItem struct {
 // the OnRegisterReadChange hook: a setting changed outside this app (the
 // inverter's own panel) reaches the open web UIs.
 func (s *Store) RecordRegisters(ts time.Time, addr int, vals []uint16) {
-	s.checkOpen("RecordRegisters")
+	if !s.checkOpen("RecordRegisters") {
+		return
+	}
 	changed := s.recordRegs(ts, addr, vals)
 	if hook := s.readChange.Load(); hook != nil && len(changed) > 0 {
 		(*hook)(changed)
@@ -182,7 +194,9 @@ const CellTempMaxAge = 15 * time.Minute
 // the live-value poller's decoded Modbus reads (the same row shape a
 // 150 B tele frame projects to).
 func (s *Store) RecordTelemetry(connID string, ts time.Time, tele frame.Tele) {
-	s.checkOpen("RecordTelemetry")
+	if !s.checkOpen("RecordTelemetry") {
+		return
+	}
 	if tele.Temps != nil { // the snapshot's cell temperatures, while fresh
 		t := *tele.Temps
 		t.CellMinDeciC, t.CellMaxDeciC = s.view.cellTemps(ts, CellTempMaxAge)
@@ -198,7 +212,9 @@ func (s *Store) RecordTelemetry(connID string, ts time.Time, tele frame.Tele) {
 // It is an upsert keyed on ID, so a re-recorded stream overwrites the
 // row.
 func (s *Store) RecordConn(info capture.CloseInfo, evicted int) {
-	s.checkOpen("RecordConn")
+	if !s.checkOpen("RecordConn") {
+		return
+	}
 	s.recordConn(info, evicted)
 }
 
@@ -210,7 +226,9 @@ func (s *Store) recordConn(info capture.CloseInfo, evicted int) {
 // stream's retained record: the store counts per connection (0-based),
 // and a connection is persisted exactly once by persistStream.
 func (s *Store) RecordChunk(c capture.Chunk, connID string) {
-	s.checkOpen("RecordChunk")
+	if !s.checkOpen("RecordChunk") {
+		return
+	}
 	s.recordChunk(c, connID)
 }
 
@@ -230,7 +248,9 @@ func (s *Store) recordChunk(c capture.Chunk, connID string) {
 // injected by us) also records the registers it set, so the settings the
 // app reports follow every write without a frame-log scan.
 func (s *Store) RecordFrame(r FrameRecord) {
-	s.checkOpen("RecordFrame")
+	if !s.checkOpen("RecordFrame") {
+		return
+	}
 	noTele := r.Class == classTele && s.PollFresh(r.TS)
 	addr, vals, wrote := s.view.observeFrame(&r, noTele)
 	s.enqueue(frameItem{r: r, noTele: noTele})
@@ -242,130 +262,239 @@ func (s *Store) RecordFrame(r FrameRecord) {
 // RecordAudit enqueues one audit_events row. The queue is bounded: a full
 // queue blocks the caller (backpressure — see the package docs).
 func (s *Store) RecordAudit(ts time.Time, kind, detail string) {
-	s.checkOpen("RecordAudit")
+	if !s.checkOpen("RecordAudit") {
+		return
+	}
 	s.enqueue(auditItem{ts: ts, kind: kind, detail: detail})
 }
 
-// Flush drains the write queue synchronously: it returns once every item
-// enqueued before the call has been applied. Used by tests and by Close.
-// The handshake with the flusher is the enq/applied atomics plus the
-// store-owned poke channel — never a caller-created channel: the flusher
-// outlives the caller's context (a synctest bubble) and must not touch
-// its channels (crossing them is a fatal error).
+// Flush writes everything enqueued before the call. When the database
+// cannot be written it returns after one more attempt; the records stay
+// held for the next (Err reports the failure). The handshake with the
+// writer is atomics plus the store-owned poke channel — never a
+// caller-created channel: the writer outlives the caller's context (a
+// synctest bubble) and must not touch its channels (crossing them is a
+// fatal error).
 func (s *Store) Flush() {
-	s.checkOpen("Flush")
-	want := s.enq.Load()
-	select {
-	case s.poke <- struct{}{}:
-	default:
+	if !s.checkOpen("Flush") {
+		return
 	}
-	for s.applied.Load() < want {
+	want, tries := s.enq.Load(), s.tries.Load()
+	if s.held.Load() > 0 {
+		tries += 2 // the attempt under way, if any, and a whole one after it
+	}
+	for s.applied.Load() < want || s.tries.Load() < tries {
+		select {
+		case <-s.done: // closed meanwhile: Close wrote what it could
+			return
+		case s.poke <- struct{}{}:
+		default:
+		}
 		runtime.Gosched()
 	}
 }
 
 // enqueue appends one item to the write queue (the queue is bounded: a
 // full queue blocks the caller — backpressure, see the package docs).
+// One that races Close is dropped rather than blocked for good.
 func (s *Store) enqueue(it writeItem) {
-	s.batch <- it
-	s.enq.Add(1)
+	select {
+	case s.batch <- it:
+		s.enq.Add(1)
+	case <-s.stop:
+		s.noteLate("enqueue")
+	}
 }
 
-// flusher is the single writer. It applies batches in enqueue order,
-// flushing on the batch-size threshold, the tick channel, a Flush
-// request, or stop.
+// writer is the state of the single writer goroutine.
+type writer struct {
+	s     *Store
+	held  []writeItem // waiting to be written, in enqueue order
+	taken int64       // items taken off the queue so far
+	// failing: the last attempt failed; skip counts the ticks until the
+	// next one (a flush request or an audit entry tries at once).
+	failing bool
+	skip    int64
+}
+
+// flusher is the single writer. It writes in enqueue order: at the
+// memory cap, on the tick, for an audit entry, on a flush request, and
+// at the stop. What a failed attempt could not write stays held and is
+// tried again; only the memory cap drops records then (dropOldest).
 func (s *Store) flusher() {
 	defer close(s.done)
-	var batch []writeItem
-	flush := func() {
-		if len(batch) == 0 {
-			return
-		}
-		if err := s.apply(batch); err != nil {
-			s.setLastErr(err)
-		}
-		s.applied.Add(int64(len(batch)))
-		batch = batch[:0]
-	}
+	w := &writer{s: s}
 	for {
 		select {
 		case it := <-s.batch:
-			batch = append(batch, it)
-			if _, urgent := it.(auditItem); urgent || len(batch) >= maxPending {
-				batch = s.drain(batch)
-				flush()
-			}
+			w.take(it)
 		case ch := <-s.flushReq:
-			batch = s.drain(batch)
-			flush()
+			w.write()
 			close(ch)
 		case <-s.poke:
-			// A Flush prompt: write everything queued so far.
-			batch = s.drain(batch)
-			flush()
+			w.write()
 		case <-s.tick:
-			// A tick means "write everything queued so far": drain as
-			// well, because select may take the tick before queued items
-			// reach the in-flight batch.
-			batch = s.drain(batch)
-			flush()
+			if w.skip--; w.skip < 0 {
+				w.write()
+			}
 		case <-s.stop:
-			batch = s.drain(batch)
-			flush()
+			w.write()
+			if n := len(w.held); n > 0 {
+				slog.Error("store: closed with unwritten records", "lost", n)
+			}
 			return
 		}
 	}
 }
 
-// drain pulls every currently queued item into batch (used by Flush so
-// it covers everything enqueued before the call).
-func (s *Store) drain(batch []writeItem) []writeItem {
-	for {
-		select {
-		case it := <-s.batch:
-			batch = append(batch, it)
-		default:
-			return batch
-		}
+// take accepts one item and writes when it must not wait. While writes
+// fail, reaching the cap drops the oldest records instead: an attempt
+// for each arriving frame would never end.
+func (w *writer) take(it writeItem) {
+	w.held = append(w.held, it)
+	w.taken++
+	_, urgent := it.(auditItem)
+	switch {
+	case urgent, len(w.held) >= maxPending && !w.failing:
+		w.write()
+	case len(w.held) >= maxPending+dropSlack:
+		w.held = dropOldest(w.held, maxPending)
 	}
 }
 
-// apply writes one batch of items in a single transaction.
+// write attempts everything taken and queued so far.
+func (w *writer) write() {
+	for more := true; more; {
+		select {
+		case it := <-w.s.batch:
+			w.held = append(w.held, it)
+			w.taken++
+		default:
+			more = false
+		}
+	}
+	if len(w.held) > 0 {
+		w.attempt()
+	}
+	w.s.held.Store(int64(len(w.held)))
+	w.s.applied.Store(w.taken)
+	w.s.tries.Add(1)
+}
+
+func (w *writer) attempt() {
+	if err := w.s.apply(w.held); err != nil {
+		w.failing = true
+		w.skip = int64(retryAfter / w.s.WriteDelay())
+		w.s.setLastErr(err)
+		w.held = dropOldest(w.held, maxPending)
+		return
+	}
+	w.failing, w.skip = false, 0
+	w.s.clearLastErr()
+	clear(w.held) // the payloads are garbage now
+	w.held = w.held[:0]
+}
+
+// dropOldest trims items to keep, oldest first; audit entries go only
+// when nothing else is left.
+func dropOldest(items []writeItem, keep int) []writeItem {
+	excess := len(items) - keep
+	if excess <= 0 {
+		return items
+	}
+	slog.Error("store: the database cannot be written; dropping the oldest records", "dropped", excess)
+	kept := items[:0]
+	for _, it := range items {
+		if _, audit := it.(auditItem); !audit && excess > 0 {
+			excess--
+			continue
+		}
+		kept = append(kept, it)
+	}
+	n := copy(kept, kept[excess:])
+	clear(items[n:])
+	return kept[:n]
+}
+
+// SQLite primary result codes (the low byte of an extended code).
+const (
+	primaryCode      = 0xff
+	sqliteIOErr      = 10
+	sqliteFull       = 13
+	sqliteTooBig     = 18
+	sqliteConstraint = 19
+	sqliteMismatch   = 20
+)
+
+// sqliteCode is err's primary SQLite result code (0: not from SQLite).
+func sqliteCode(err error) int {
+	if se, ok := errors.AsType[*sqlite.Error](err); ok {
+		return se.Code() & primaryCode
+	}
+	return 0
+}
+
+// badRow: the row itself is at fault, so writing it again cannot help.
+// SQLite undoes only the failing statement; the transaction goes on.
+func badRow(err error) bool {
+	switch sqliteCode(err) {
+	case sqliteConstraint, sqliteMismatch, sqliteTooBig:
+		return true
+	}
+	return false
+}
+
+// OnDiskFull installs f, called when a write fails because the disk is
+// full or failing. It runs on the writer goroutine: it must not block
+// and must not use the store.
+func (s *Store) OnDiskFull(f func()) { s.diskFull.Store(&f) }
+
+// apply writes one batch of items in a single transaction. A bad row is
+// skipped and logged; it must not hold up everything behind it.
 func (s *Store) apply(items []writeItem) error {
 	tx, err := s.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		return fmt.Errorf("store: begin batch: %w", err)
 	}
 	for _, it := range items {
-		var err error
-		switch v := it.(type) {
-		case connItem:
-			err = s.applyConn(tx, v)
-		case chunkItem:
-			err = applyChunk(tx, v)
-		case frameItem:
-			err = applyFrame(tx, v)
-		case auditItem:
-			err = applyAudit(tx, v)
-		case teleItem:
-			err = applyTele(tx, v.connID, v.ts, v.tele)
-		case regItem:
-			err = applyRegs(tx, v)
-		case socEstItem:
-			_, err = tx.Exec(`UPDATE telemetry SET soc_est = ? WHERE conn_id = ? AND ts = ?`,
-				v.centi, v.connID, encTS(v.ts))
-		default:
-			err = fmt.Errorf("store: unknown item %T", it)
+		err := s.applyItem(tx, it)
+		if badRow(err) {
+			s.noteBadRow(fmt.Errorf("store: %T: %w", it, err))
+			continue
 		}
 		if err != nil {
 			_ = tx.Rollback()
-			return err
+			return fmt.Errorf("store: write batch: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit batch: %w", err)
 	}
 	return nil
+}
+
+// applyItem writes one item.
+func (s *Store) applyItem(tx *sql.Tx, it writeItem) error {
+	switch v := it.(type) {
+	case connItem:
+		return s.applyConn(tx, v)
+	case chunkItem:
+		return applyChunk(tx, v)
+	case frameItem:
+		return applyFrame(tx, v)
+	case auditItem:
+		return applyAudit(tx, v)
+	case teleItem:
+		return applyTele(tx, v.connID, v.ts, v.tele)
+	case regItem:
+		return applyRegs(tx, v)
+	case socEstItem:
+		_, err := tx.Exec(`UPDATE telemetry SET soc_est = ? WHERE conn_id = ? AND ts = ?`,
+			v.centi, v.connID, encTS(v.ts))
+		return err
+	default:
+		return fmt.Errorf("store: unknown item %T", it)
+	}
 }
 
 // applyConn upserts one connections row, stamped with the version of

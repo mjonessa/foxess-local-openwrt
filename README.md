@@ -153,10 +153,11 @@ All optional. Paths derive from `state_dir` unless set explicitly.
 | `net.allow_public` | `false` | LAN-source guard |
 | `net.extra_allowed` | `[]` | extra allowed source CIDRs |
 | `net.host_names` | `[]` | extra names the UI may be reached by (others are refused: DNS rebinding); IPs, localhost, the hostname and `.local`/`.lan`/`.home.arpa`/`.internal` always work |
-| `retention.raw_hours` | `72` | raw frame/telemetry retention (measured from stream close) |
+| `retention.raw_hours` | `72` | raw frame/telemetry retention, by the age of each row |
 | `retention.buckets_days` | `365` | rollup horizon |
 | `retention.min_free_mb` | `200` | disk guard: below this much free space (capped at 10 % of the filesystem) the oldest raw data is discarded hourly, and upgrades do not download |
 | `retention.chunk_bytes_hours` | `0` | captured payload bytes kept after close (trace contribution); 0 = off |
+| `retention.audit_days` | `365` | audit events kept; 0 = keep forever |
 | `store.path` | `<state_dir>/foxess.db` | SQLite path |
 | `tokens.path` | `<state_dir>/tokens.json` | token store |
 | `certs.manifest` | `<state_dir>/certs/cert-manifest.json` | cert material; missing on first start → the app self-bootstraps the T2 anchor there |

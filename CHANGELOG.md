@@ -26,6 +26,8 @@ version; anything else bumps the patch version.
   tokens, certificates, settings and config in one file. A backup runs
   while the service does; a restore checks the file first and replaces
   everything or nothing. INSTALL.md shows a daily timer.
+- `[retention] audit_days` (default 365): activity log entries older
+  than this are deleted. 0 keeps them for ever, as before.
 
 ### Changed
 
@@ -51,8 +53,24 @@ version; anything else bumps the patch version.
   by its address only (no MAC address): it then does not follow a
   changed address and does not filter IPv6.
 
+- `[retention] raw_hours` counts from each record, not from the end of
+  its connection: a connection that stays up for weeks no longer keeps
+  all its raw data.
+
 ### Fixed
 
+- A full or failing disk no longer loses what was waiting to be written.
+  Records wait in memory (up to 10,000) and are written once there is
+  room, and old raw data is discarded at once instead of within the
+  hour. One bad record no longer takes the rest of its batch with it.
+- Energy in the history uses the real time between samples. It assumed 5
+  seconds, but a poll takes longer, so it read too low. Only new history
+  is affected.
+- Stopping the service saves the last records of a connection that was
+  still open.
+- A malformed answer from the inverter can no longer crash the app. A
+  fault while handling a frame now ends that connection, which comes
+  back by itself, and is in the activity log.
 - The command that checks a download works with minisign 2, which looks
   for the signature under another name.
 - Stopping the service now ends its background work and running

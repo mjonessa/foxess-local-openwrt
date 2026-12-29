@@ -25,6 +25,7 @@
 package store
 
 import (
+	"cmp"
 	"database/sql"
 	"fmt"
 	"log/slog"
@@ -32,6 +33,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"foxesslocal/internal/diskspace"
@@ -71,7 +73,8 @@ type Store struct {
 	// writeDelay is the write delay in ns (0 = flushInterval; SetWriteDelay)
 	writeDelay atomic.Int64
 
-	// enq / applied count enqueued and applied write items; Flush hands
+	// enq counts the enqueued items, applied those a write attempt has
+	// covered (written, dropped, or held after a failure); Flush hands
 	// off over these atomics because the flusher may run outside the
 	// caller's synctest bubble (bubble channels are fatal to cross).
 	enq, applied atomic.Int64
@@ -94,8 +97,18 @@ type Store struct {
 
 	mu       sync.Mutex
 	closed   bool
-	lastErr  error
+	lastErr  error // the write failure under way
+	rowErr   error // the first row that could not be written
 	chunkSeq map[string]int
+
+	// held counts the records a failed write left waiting, tries the
+	// write attempts (Flush).
+	held, tries atomic.Int64
+	diskFull    atomic.Pointer[func()] // OnDiskFull
+	// panicLate: a Record* after Close panics instead of being dropped
+	// (tests: a producer that was not stopped first).
+	panicLate bool
+	late      atomic.Int64 // records dropped after Close
 }
 
 // Open opens (or creates) the database at path stamped with the
@@ -143,7 +156,7 @@ func (s *Store) synthesizeRestartConnections() (int, error) {
 			UNION
 			SELECT conn_id, ts FROM telemetry
 		) t
-		WHERE t.conn_id NOT IN (SELECT id FROM connections)
+		WHERE NOT EXISTS (SELECT 1 FROM connections c WHERE c.id = t.conn_id)
 		GROUP BY t.conn_id`, encTS(s.now()), s.version)
 	if err != nil {
 		return 0, err
@@ -184,18 +197,19 @@ func openStore(path string, tick <-chan time.Time, maxOpen int, now func() time.
 	}
 	rdb.SetMaxOpenConns(readConns)
 	s := &Store{
-		db:       db,
-		rdb:      rdb,
-		now:      now,
-		version:  version,
-		batch:    make(chan writeItem, batchCap),
-		flushReq: make(chan chan struct{}),
-		poke:     make(chan struct{}, 1),
-		tick:     tick,
-		stop:     make(chan struct{}),
-		done:     make(chan struct{}),
-		chunkSeq: make(map[string]int),
-		view:     newView(),
+		db:        db,
+		rdb:       rdb,
+		now:       now,
+		version:   version,
+		batch:     make(chan writeItem, batchCap),
+		flushReq:  make(chan chan struct{}),
+		poke:      make(chan struct{}, 1),
+		tick:      tick,
+		stop:      make(chan struct{}),
+		done:      make(chan struct{}),
+		chunkSeq:  make(map[string]int),
+		view:      newView(),
+		panicLate: testing.Testing(),
 	}
 	if err := s.seedView(); err != nil {
 		_ = s.db.Close()
@@ -224,8 +238,8 @@ func openStore(path string, tick <-chan time.Time, maxOpen int, now func() time.
 }
 
 // Close drains the write queue, stops the flusher, and closes the
-// database. Idempotent. Record* after Close panics (programmer error:
-// producers must stop before Close). Capture streams are the exception:
+// database. Idempotent. Producers must stop before Close: a Record* after
+// it is dropped (tests panic, checkOpen). Capture streams are the exception:
 // one still recording finishes first, and one that finishes after Close
 // is dropped (logged), so the host quiesces the registry first
 // (WaitStreams) to keep its rows.
@@ -252,38 +266,81 @@ func (s *Store) Close() error {
 	err := s.db.Close()
 	s.mu.Lock()
 	if err == nil {
-		err = s.lastErr
+		err = cmp.Or(s.lastErr, s.rowErr)
 	}
 	s.mu.Unlock()
 	return err
 }
 
-// checkOpen panics if the store is closed; see Close.
-func (s *Store) checkOpen(op string) {
+// checkOpen reports whether the store is open. A Record* after Close is
+// a producer that was not stopped first: tests panic on it, production
+// drops the record.
+func (s *Store) checkOpen(op string) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		s.noteLate(op)
+	}
+	return !closed
+}
+
+// noteLate counts a record that came after Close, and logs the first.
+func (s *Store) noteLate(op string) {
+	if s.panicLate {
 		panic("store: " + op + " after Close")
+	}
+	if s.late.Add(1) == 1 {
+		slog.Error("store: a record came after Close and was dropped", "op", op)
 	}
 }
 
-// Err is the first batch-write failure, nil while every write has landed
-// (an upgrade is not confirmed on a store that cannot write).
+// Err is the write failure under way (nil again once a retry has
+// succeeded), or else the first row that could not be written (an
+// upgrade is not confirmed on a store that cannot write).
 func (s *Store) Err() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lastErr
+	return cmp.Or(s.lastErr, s.rowErr)
 }
 
-// setLastErr records the first batch-write failure (Close surfaces it)
-// and logs it.
+// setLastErr notes a failed write, logs the first of a series, and
+// tells the disk guard when the disk is the cause.
 func (s *Store) setLastErr(err error) {
 	s.mu.Lock()
-	if s.lastErr == nil {
+	first := s.lastErr == nil
+	if first {
 		s.lastErr = err
 	}
 	s.mu.Unlock()
-	slog.Error("store: batch write failed", "err", err)
+	if first {
+		slog.Error("store: write failed; retrying until it succeeds", "err", err)
+	}
+	if code := sqliteCode(err); code != sqliteFull && code != sqliteIOErr {
+		return
+	}
+	if f := s.diskFull.Load(); f != nil {
+		(*f)()
+	}
+}
+
+func (s *Store) clearLastErr() {
+	s.mu.Lock()
+	had := s.lastErr != nil
+	s.lastErr = nil
+	s.mu.Unlock()
+	if had {
+		slog.Info("store: writing again")
+	}
+}
+
+// noteBadRow keeps the first row that could not be written, and logs
+// each.
+func (s *Store) noteBadRow(err error) {
+	s.mu.Lock()
+	s.rowErr = cmp.Or(s.rowErr, err)
+	s.mu.Unlock()
+	slog.Error("store: a record could not be written and was skipped", "err", err)
 }
 
 // tsLayout is the fixed-width timestamp layout: UTC RFC3339 with the
@@ -560,6 +617,13 @@ CREATE TABLE full_charges (
 CREATE INDEX idx_full_charges_start ON full_charges(start_ts);
 `
 
+// schemaV17 indexes chunks by connection (the restart synthesis and
+// retention scans) and drops the never-written commands table.
+const schemaV17 = `
+CREATE INDEX IF NOT EXISTS idx_chunks_conn ON chunks(conn_id);
+DROP TABLE IF EXISTS commands;
+`
+
 // wrappedPVMin is the bucket sol_max that can only come from a wrapped
 // PV reading.
 const wrappedPVMin = 32768
@@ -673,6 +737,7 @@ func schemaMigrations() []migration {
 		{14, schemaV14},
 		{15, schemaV15},
 		{16, schemaV16},
+		{17, schemaV17},
 	}
 }
 

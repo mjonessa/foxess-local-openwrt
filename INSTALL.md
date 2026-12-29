@@ -249,8 +249,9 @@ Updates of the gate scripts or units (rare) come with a new
 `installer.sh`: re-run it — it keeps your config and token, and
 applies the new gate at once. The app tells you when one is due: a
 "Gate files" warning under System → Setup (and in `doctor`), and one
-notice, each saying what the new gate files change. Use the
-files of the release you are on (or newer): the installer refuses to put
+notice, each saying what the new gate files change. Download all four
+files as for a new install (the installer checks the signature before it
+runs anything), of the release you are on or newer: the installer refuses to put
 back an older version than the one installed (`--allow-downgrade` if you
 mean it).
 

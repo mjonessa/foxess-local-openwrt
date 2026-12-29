@@ -57,8 +57,8 @@ func gateFilesWhy(have, want int) string {
 
 // gateFilesFix is the command that brings the gate files up to date.
 func gateFilesFix(ver string) string {
-	return fmt.Sprintf("Re-run the installer from release %s: download installer.sh and the binary for this machine "+
-		"from that release, verify them as in INSTALL.md, then run `sudo bash installer.sh install` "+
+	return fmt.Sprintf("Re-run the installer from release %s: download installer.sh, the binary for this machine, SHA256SUMS and "+
+		"SHA256SUMS.minisig from that release into one directory, verify them as in INSTALL.md, then run `sudo bash installer.sh install` "+
 		"(it keeps your config and token, and re-applies the gate at once).", ver)
 }
 

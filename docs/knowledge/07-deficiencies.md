@@ -132,6 +132,7 @@ Tree-level gaps that are not yet invariant-shaped. Graduation targets: C-NNN, ne
 **Blocked on**: none
 **Discovered**: 2026-11-15, during the stage-1b cutover stop
 **Graduated**: 2026-11-15 — quiesce-before-Close landed in c20f943 with `TestShutdownQuiescesCaptureStreams` (deterministic red); the repo-root binary was re-staged at c20f943.
+**Reopened and closed again**: 2026-12-29 — the wait never ran with the prox the app owns (production): the test injects its own. The panic was already gone (a late stream is dropped), but a stop lost the last rows of a live session. `TestShutdownWaitsForStreamsWithItsOwnProx` covers it.
 
 ### DEF-004 [GRADUATED]: mon150 `-file` "newest" default never resolves
 **Category**: tooling-defect

@@ -27,14 +27,22 @@ func minFreeBytes(cfg *config.Config) uint64 {
 func (h *handle) storeDir() string { return filepath.Dir(h.cfg.Store.Path) }
 
 // diskGuard discards the oldest raw data when the store's filesystem is
-// critically low (hourly), alerting the UI.
+// critically low (hourly, and when a write fails on it), alerting the UI.
 func (h *handle) diskGuard() *diskguard.Guard {
 	dir := h.storeDir()
+	wake := make(chan struct{}, 1)
+	h.st.OnDiskFull(func() {
+		select {
+		case wake <- struct{}{}:
+		default: // a check is already due
+		}
+	})
 	return &diskguard.Guard{
 		St:      h.st,
 		Space:   func() (uint64, uint64, error) { return diskspace.Free(dir) },
 		MinFree: minFreeBytes(h.cfg),
 		Now:     h.clk,
+		Wake:    wake,
 		Alert: func(msg string) {
 			h.bus.PublishSystem(api.SystemEvent{Type: api.SystemAlert, Detail: msg})
 		},
@@ -50,6 +58,7 @@ func (h *handle) startStoreUpkeep() {
 		RawHours:        h.cfg.Retention.RawHours,
 		BucketDays:      h.cfg.Retention.BucketDays,
 		ChunkBytesHours: h.cfg.Retention.ChunkBytesHours,
+		AuditDays:       *h.cfg.Retention.AuditDays,
 	})
 	h.enableVacuum()
 }

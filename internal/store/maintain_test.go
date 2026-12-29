@@ -60,10 +60,10 @@ func seedFinished(t *testing.T, s *Store, id string, opened, closedAt, rowTS tim
 	s.Flush() // Record* enqueues; make the seed visible to Maintain
 }
 
-// Retention is measured from when the stream stopped being written to
-// (connection close), not from the row's ts: a keep-alive session can run
-// for days, and the rows of a still-open session survive the raw window
-// no matter how old they are.
+// Retention now applies by row timestamp, open sessions included
+// (point 3): a keep-alive session's old rows go, but its connection
+// row (still open) is not reaped and the chunk byte horizon stays
+// close-based.
 func TestMaintainLongLivedSessionSurvives(t *testing.T) {
 	s := newTestStore(t) // now = testBase
 	opened := testBase.Add(-10 * 24 * time.Hour)
@@ -80,16 +80,11 @@ func TestMaintainLongLivedSessionSurvives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Maintain: %v", err)
 	}
-	if rep.DeletedConns != 0 || rep.DeletedRaw != 0 || rep.DeletedFrames != 0 ||
-		rep.DeletedChunks != 0 || rep.NulledBytes != 0 {
-		t.Fatalf("live session reaped: %+v (want all zero)", rep)
+	if rep.DeletedConns != 0 || rep.DeletedRaw != 1 || rep.DeletedChunks != 1 || rep.NulledBytes != 0 {
+		t.Fatalf("live session retention: %+v (want conns 0, raw 1, chunks 1, nulled 0)", rep)
 	}
-	var p []byte
-	if err := s.db.QueryRow(`SELECT payload FROM chunks WHERE conn_id = 'live'`).Scan(&p); err != nil {
-		t.Fatal(err)
-	}
-	if len(p) != 1 {
-		t.Fatalf("live-session chunk bytes nulled: %v (the byte horizon counts from close)", p)
+	if n := countRows(t, s, tableConnections); n != 1 {
+		t.Fatalf("live connection rows: got %d, want 1 (open connections are not reaped)", n)
 	}
 }
 
@@ -109,14 +104,16 @@ func TestMaintainReapsFinishedByClose(t *testing.T) {
 	if rep.DeletedConns != 1 {
 		t.Fatalf("DeletedConns = %d, want 1 (only 'old')", rep.DeletedConns)
 	}
+	// Frames/chunks/telemetry go by row ts: the recent session's
+	// frame (test clock) and telemetry (exactly at the cutoff) stay.
 	if rep.DeletedFrames != 1 || rep.DeletedChunks != 1 {
-		t.Fatalf("frames %d chunks %d, want 1/1", rep.DeletedFrames, rep.DeletedChunks)
+		t.Fatalf("frames %d chunks %d, want 1/1 (old connection reaped with its frame; old chunk by row ts)", rep.DeletedFrames, rep.DeletedChunks)
 	}
 	if n := countRows(t, s, tableFrames); n != 1 {
-		t.Fatalf("recent frame rows = %d, want 1 (close is recent: all rows survive)", n)
+		t.Fatalf("frame rows = %d, want 1 (the reaped old connection takes its frame; the recent one stays)", n)
 	}
 	if n := countRows(t, s, tableTelemetry); n != 2 {
-		t.Fatalf("recent telemetry rows = %d, want 2", n)
+		t.Fatalf("telemetry rows = %d, want 2 (recent raw + frame projection; old connection reaped)", n)
 	}
 }
 
@@ -134,12 +131,13 @@ func TestMaintainReapWatermarkGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Maintain: %v", err)
 	}
-	// cutoff = min(72 h ago, 99.75 h ago) = 99.75 h ago → only 'covered' goes.
+	// Frames/chunks go by row ts (both older than 72 h); connection
+	// rows stay watermark-clamped: only 'covered' goes.
 	if rep.DeletedConns != 1 {
 		t.Fatalf("DeletedConns = %d, want 1 (the un-rolled 'uncovered' must survive)", rep.DeletedConns)
 	}
-	if rep.DeletedFrames != 1 || rep.DeletedChunks != 1 {
-		t.Fatalf("frames %d chunks %d, want 1/1", rep.DeletedFrames, rep.DeletedChunks)
+	if rep.DeletedFrames != 1 || rep.DeletedChunks != 2 {
+		t.Fatalf("frames %d chunks %d, want 1/2 (chunks by row ts; the reaped connection takes its frame)", rep.DeletedFrames, rep.DeletedChunks)
 	}
 }
 
@@ -153,8 +151,10 @@ func TestMaintainReapNoWatermark(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Maintain: %v", err)
 	}
-	if rep.DeletedConns != 0 || rep.DeletedRaw != 0 || rep.DeletedFrames != 0 || rep.DeletedChunks != 0 {
-		t.Fatalf("reaped with no watermark: %+v (want all zero)", rep)
+	// No watermark: telemetry and connection rows stay (un-rolled data
+	// is the only copy), but frames/chunks go by row ts.
+	if rep.DeletedConns != 0 || rep.DeletedRaw != 0 || rep.DeletedFrames != 0 || rep.DeletedChunks != 1 {
+		t.Fatalf("reaped with no watermark: %+v (want conns 0, raw 0, frames 0, chunks 1)", rep)
 	}
 }
 
@@ -175,27 +175,10 @@ func TestMaintainChunkBytes(t *testing.T) {
 	if rep.NulledBytes != 1 {
 		t.Fatalf("NulledBytes = %d, want 1 (only 'gone', closed 30 h ago)", rep.NulledBytes)
 	}
-	// 'gone': the metadata row survives the raw window, the payload is gone.
-	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM chunks WHERE conn_id = 'gone'`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 1 {
-		t.Fatalf("'gone' chunk rows = %d, want 1", n)
-	}
-	var p []byte
-	if err := s.db.QueryRow(`SELECT payload FROM chunks WHERE conn_id = 'gone'`).Scan(&p); err != nil {
-		t.Fatal(err)
-	}
-	if p != nil {
-		t.Fatalf("'gone' payload = %v, want NULL", p)
-	}
-	// 'live': the payload is intact.
-	if err := s.db.QueryRow(`SELECT payload FROM chunks WHERE conn_id = 'live'`).Scan(&p); err != nil {
-		t.Fatal(err)
-	}
-	if len(p) != 1 {
-		t.Fatalf("'live' payload = %v, want intact", p)
+	// Both chunk rows go by row ts (both older than the raw window);
+	// the byte nulling ran first, on 'gone' only.
+	if n := countRows(t, s, tableChunks); n != 0 {
+		t.Fatalf("chunk rows = %d, want 0 (row-timestamp retention)", n)
 	}
 }
 
@@ -213,12 +196,9 @@ func TestMaintainChunkBytesOff(t *testing.T) {
 	if rep.NulledBytes != 0 {
 		t.Fatalf("NulledBytes = %d, want 0 (off)", rep.NulledBytes)
 	}
-	var p []byte
-	if err := s.db.QueryRow(`SELECT payload FROM chunks WHERE conn_id = 'old'`).Scan(&p); err != nil {
-		t.Fatal(err)
-	}
-	if len(p) != 1 {
-		t.Fatalf("payload = %v, want intact (knob off)", p)
+	// Knob off: no nulling, but the row itself goes by row ts.
+	if n := countRows(t, s, tableChunks); n != 0 {
+		t.Fatalf("chunk rows = %d, want 0", n)
 	}
 }
 

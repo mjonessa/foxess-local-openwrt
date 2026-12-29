@@ -47,7 +47,6 @@ const (
 	tableChunks      = "chunks"
 	tableFrames      = "frames"
 	tableTelemetry   = "telemetry"
-	tableCommands    = "commands"
 	tableAuditEvents = "audit_events"
 )
 
@@ -186,7 +185,7 @@ func checkSchemaObjects(t *testing.T, s *Store) {
 	}
 	for _, want := range []string{
 		tableConnections, tableChunks, tableFrames, tableTelemetry,
-		tableCommands, tableAuditEvents,
+		tableAuditEvents,
 	} {
 		if !tables[want] {
 			t.Errorf("missing table %s", want)
@@ -194,7 +193,7 @@ func checkSchemaObjects(t *testing.T, s *Store) {
 	}
 	for _, want := range []string{
 		"idx_frames_dir_dec_ts", "idx_frames_class_ts", "idx_telemetry_ts", "idx_frames_conn_seq",
-		"idx_telemetry_conn_ts", "idx_audit_ts",
+		"idx_telemetry_conn_ts", "idx_audit_ts", "idx_chunks_conn",
 	} {
 		if !indexes[want] {
 			t.Errorf("missing index %s", want)
@@ -235,16 +234,12 @@ func TestOpenCreatesSchema(t *testing.T) {
 	assertRowCounts(t, s, map[string]int{
 		tableConnections: 1, tableChunks: 1, tableFrames: 1, tableTelemetry: 1,
 	})
-	if _, err := s.db.Exec("INSERT INTO commands (id, ts, kind, params, status, frame_seq, ack, error) VALUES ('k1', ?, 'workmode', '{}', 'pending', 0, 0, '')",
-		encTS(testBase)); err != nil {
-		t.Fatalf("commands insert: %v", err)
-	}
 	if _, err := s.db.Exec("INSERT INTO audit_events (ts, kind, detail) VALUES (?, 'conn-closed', 'eof')",
 		encTS(testBase)); err != nil {
 		t.Fatalf("audit insert: %v", err)
 	}
 	assertRowCounts(t, s, map[string]int{
-		tableCommands: 1, tableAuditEvents: 1,
+		tableAuditEvents: 1,
 	})
 }
 
@@ -481,7 +476,7 @@ func TestMigrationAddsVersionColumn(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatalf("migrations: %v", err)
 	}
-	if n != 16 { // v16: full charges
-		t.Errorf("schema_migrations max: got %d, want 16", n)
+	if n != 17 { // v17: chunks index, drop commands
+		t.Errorf("schema_migrations max: got %d, want 17", n)
 	}
 }
