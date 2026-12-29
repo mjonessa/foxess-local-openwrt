@@ -20,8 +20,10 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/nicois/prox/pkg/capture"
@@ -490,7 +492,12 @@ func (s *Service) chooseActive(connID string) {
 // will not relay the real cloud's responses (profile §3). s2c:
 // reassemble, one Decide per frame, rebuild the chunk
 // from exactly the passed frames.
-func (s *Service) OnData(c *hooks.Conn, dir hooks.Dir, data []byte) hooks.Result {
+func (s *Service) OnData(c *hooks.Conn, dir hooks.Dir, data []byte) (res hooks.Result) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.handleOnDataPanic(c, dir, r, &res)
+		}
+	}()
 	fl := s.flow(c.ID)
 	if fl == nil {
 		return hooks.Result{}
@@ -505,6 +512,32 @@ func (s *Service) OnData(c *hooks.Conn, dir hooks.Dir, data []byte) hooks.Result
 		return s.onDataS2C(c.ID, fl, data)
 	}
 	return s.onDataC2S(c.ID, fl, data)
+}
+
+// handleOnDataPanic recovers one OnData panic: it re-panics under test,
+// otherwise marks the flow to close, writes one audit row and logs the
+// stack, and sets res to a Close verdict so the chunk is not delivered.
+func (s *Service) handleOnDataPanic(c *hooks.Conn, dir hooks.Dir, r any, res *hooks.Result) {
+	if testing.Testing() {
+		panic(r)
+	}
+	if fl := s.flow(c.ID); fl != nil {
+		reason := "panic in OnData"
+		fl.closeReason.CompareAndSwap(nil, &reason)
+	}
+	if s.st != nil && s.clock != nil {
+		s.st.RecordAudit(s.clock(), "panic", fmt.Sprintf("OnData %s dir=%v: %v", c.ID, dir, r))
+	}
+	slog.Warn("panic in OnData", "conn", c.ID, "dir", dir, "panic", r, "stack", string(debug.Stack()))
+	*res = hooks.Result{Close: true, Reason: "panic"}
+}
+
+// closeFlow marks one flow to end at its next chunk.
+func (s *Service) closeFlow(connID, reason string) {
+	if fl := s.flow(connID); fl != nil {
+		r := reason
+		fl.closeReason.CompareAndSwap(nil, &r)
+	}
 }
 
 // Reconnect ends every open session at its next chunk (the inverter

@@ -137,16 +137,18 @@ type handle struct {
 	cfg     *config.Config
 	clk     func() time.Time
 	// gateLib is the gate files' directory (gateLibDir; a test's own)
-	gateLib string
-	st      *store.Store
-	fwd     *forward.State
-	maint   *forward.Maintenance
-	gw      *gateway.Gateway
-	svc     *framesvc.Service
-	bus     *api.Bus
-	sim     *sim.Server
-	sched   *forward.Scheduler
-	prox    *prox.Prox
+	gateLib          string
+	waitStreamsHook  func() // test-only: fired just before WaitStreams
+	storeClosingHook func() // test-only: fired just before the store closes
+	st               *store.Store
+	fwd              *forward.State
+	maint            *forward.Maintenance
+	gw               *gateway.Gateway
+	svc              *framesvc.Service
+	bus              *api.Bus
+	sim              *sim.Server
+	sched            *forward.Scheduler
+	prox             *prox.Prox
 
 	proxOwned bool // run built it (Start runs its listener)
 	// fatal carries a supervised component's unrecoverable error
@@ -850,6 +852,9 @@ func (h *handle) Shutdown(ctx context.Context) error {
 		_ = h.pprof.Shutdown(sctx)
 	}
 	if quiesced {
+		if h.waitStreamsHook != nil {
+			h.waitStreamsHook()
+		}
 		// All streams are finished (or there is no prox-owned drain),
 		// so the wait terminates.
 		h.st.WaitStreams()
@@ -871,6 +876,9 @@ func (h *handle) Shutdown(ctx context.Context) error {
 	h.st.Flush()
 	if err := h.st.SetSetting(cleanStopKey, h.clk().UTC().Format(time.RFC3339)); err != nil {
 		fmt.Fprintln(os.Stderr, "clean-stop marker:", err)
+	}
+	if h.storeClosingHook != nil {
+		h.storeClosingHook()
 	}
 	return h.st.Close()
 }

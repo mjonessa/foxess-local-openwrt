@@ -88,7 +88,7 @@ func (g *Gateway) ackEchoLocked(rt *rtCommand, echo frame.Frame) error {
 		return fmt.Errorf("%w: device lead %#02x is not inverter-originated", ErrEchoMismatch, echo.Device[0])
 	}
 	p := echo.Payload
-	if len(p) == 0 || p[0] != fnUnit {
+	if len(p) < 2 || p[0] != fnUnit {
 		return fmt.Errorf("%w: payload %x does not start with unit 0x01", ErrEchoMismatch, p)
 	}
 	if p[1]&exceptionBit != 0 && len(p) >= 3 {

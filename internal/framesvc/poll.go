@@ -3,11 +3,14 @@ package framesvc
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"math/rand/v2"
 	"regexp"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"foxesslocal/internal/compat"
@@ -96,6 +99,8 @@ type poller struct {
 	record     func(connID string, ts time.Time, t frame.Tele)
 	recordRegs func(ts time.Time, addr int, vals []uint16)
 	observe    func(Event)
+	audit      func(connID, detail string)
+	closeConn  func(connID, reason string)
 	clock      func() time.Time
 
 	// the clock read (clockLoop): each reading goes to addClock; the
@@ -131,9 +136,31 @@ func (p *poller) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(pollEvery):
-			p.tick(ctx)
+			p.safeTick(ctx)
 		}
 	}
+}
+
+// safeTick runs one tick behind a recover: a panic closes the
+// target connection, writes one audit row and logs the stack, and
+// the loop continues. In tests the panic re-panics.
+func (p *poller) safeTick(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			if testing.Testing() {
+				panic(r)
+			}
+			connID, ok := p.target(p.clock())
+			if p.audit != nil {
+				p.audit(connID, fmt.Sprintf("poller panic: %v", r))
+			}
+			if ok && p.closeConn != nil {
+				p.closeConn(connID, "poller panic")
+			}
+			slog.Warn("poller panic", "conn", connID, "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	p.tick(ctx)
 }
 
 // tick is one poll: classify when due, then the layout's live reads,
@@ -419,6 +446,8 @@ func (s *Service) RunPoller(ctx context.Context) {
 		addClock:   tr.Add,
 		estimate:   func() (siteclock.ClockEstimate, bool) { return tr.Estimate(zone()) },
 		frac:       rand.Float64,
+		audit:      func(_ string, detail string) { s.st.RecordAudit(s.clock(), "panic", detail) },
+		closeConn:  func(connID, reason string) { s.closeFlow(connID, reason) },
 	}).runAll(ctx)
 }
 

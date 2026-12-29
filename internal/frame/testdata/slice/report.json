@@ -1,0 +1,25 @@
+{
+  "counts": {
+    "c2s/cfg40": 1,
+    "c2s/cfg91": 1,
+    "c2s/keepalive": 1,
+    "c2s/mbecho": 1,
+    "c2s/register": 1,
+    "c2s/rssi": 1,
+    "c2s/snap01": 1,
+    "c2s/snap02": 1,
+    "c2s/snap04": 1,
+    "c2s/snap60": 1,
+    "c2s/snap61": 1,
+    "c2s/snap65": 1,
+    "c2s/tele": 1,
+    "c2s/wrapper": 3,
+    "s2c/bootstrapresp": 1,
+    "s2c/mbread": 2,
+    "s2c/mbwrite": 2,
+    "s2c/serialquery": 1
+  },
+  "frames": 22,
+  "shift": "123456",
+  "total_bytes": 3991
+}
