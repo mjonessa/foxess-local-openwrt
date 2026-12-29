@@ -617,11 +617,11 @@ CREATE TABLE full_charges (
 CREATE INDEX idx_full_charges_start ON full_charges(start_ts);
 `
 
-// schemaV17 indexes chunks by connection (the restart synthesis and
-// retention scans) and drops the never-written commands table.
-const schemaV17 = `
+// indexes are created at every open, without a schema version of their
+// own: a binary from before one opens the database as well, so an
+// upgrade can still be rolled back.
+const indexes = `
 CREATE INDEX IF NOT EXISTS idx_chunks_conn ON chunks(conn_id);
-DROP TABLE IF EXISTS commands;
 `
 
 // wrappedPVMin is the bucket sol_max that can only come from a wrapped
@@ -737,7 +737,6 @@ func schemaMigrations() []migration {
 		{14, schemaV14},
 		{15, schemaV15},
 		{16, schemaV16},
-		{17, schemaV17},
 	}
 }
 
@@ -775,6 +774,9 @@ func migrate(db *sql.DB, path string) error {
 				return err
 			}
 		}
+	}
+	if _, err := db.Exec(indexes); err != nil {
+		return fmt.Errorf("store: indexes: %w", err)
 	}
 	return nil
 }

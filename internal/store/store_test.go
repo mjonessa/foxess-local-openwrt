@@ -47,6 +47,7 @@ const (
 	tableChunks      = "chunks"
 	tableFrames      = "frames"
 	tableTelemetry   = "telemetry"
+	tableCommands    = "commands"
 	tableAuditEvents = "audit_events"
 )
 
@@ -185,7 +186,7 @@ func checkSchemaObjects(t *testing.T, s *Store) {
 	}
 	for _, want := range []string{
 		tableConnections, tableChunks, tableFrames, tableTelemetry,
-		tableAuditEvents,
+		tableCommands, tableAuditEvents,
 	} {
 		if !tables[want] {
 			t.Errorf("missing table %s", want)
@@ -476,7 +477,7 @@ func TestMigrationAddsVersionColumn(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatalf("migrations: %v", err)
 	}
-	if n != 17 { // v17: chunks index, drop commands
-		t.Errorf("schema_migrations max: got %d, want 17", n)
+	if n != 16 { // v16: full charges
+		t.Errorf("schema_migrations max: got %d, want 16", n)
 	}
 }

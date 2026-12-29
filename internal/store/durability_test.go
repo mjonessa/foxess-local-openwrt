@@ -125,7 +125,7 @@ func TestDropOldest(t *testing.T) {
 
 // TestEnergyAcrossBuckets: steady power adds up to the exact energy over
 // several buckets whatever the sample spacing (5.3 s here: the poller
-// waits 5 s after each round), and an outage adds at most maxSampleGap.
+// waits 5 s after each round), and an outage adds one poll interval.
 func TestEnergyAcrossBuckets(t *testing.T) {
 	s := newTestStore(t)
 	start := testBase.Truncate(time.Hour).Add(-2 * time.Hour)
@@ -148,7 +148,7 @@ func TestEnergyAcrossBuckets(t *testing.T) {
 		sum += b.SolWh
 	}
 	// 3600 W is 1 Wh a second: an hour less the outage's uncounted part
-	if want := 3600 - 5*60 + 15; sum < want-8 || sum > want+8 {
+	if want := 3600 - 5*60 + 5; sum < want-8 || sum > want+8 {
 		t.Fatalf("%d Wh, want about %d", sum, want)
 	}
 }
@@ -224,10 +224,10 @@ func TestRollUpRealGapEnergy(t *testing.T) {
 		t.Fatalf("HistoryBuckets: %v %d", err, len(got))
 	}
 	// Bucket [11:45,12:00) holds first 4 samples. Gaps: 5s, 0.3s, 10.6s,
-	// last to window end capped at 15s.
-	// Energy = 3600*(5+0.3+10.6+15)/3600 = 30.9 -> 31 Wh.
-	if got[0].SolWh != 31 {
-		t.Fatalf("bucket 11:45 sol_wh = %d, want 31", got[0].SolWh)
+	// and the last, before an outage, one poll (5s).
+	// Energy = 3600*(5+0.3+10.6+5)/3600 = 20.9 -> 21 Wh.
+	if got[0].SolWh != 21 {
+		t.Fatalf("bucket 11:45 sol_wh = %d, want 21", got[0].SolWh)
 	}
 }
 
@@ -246,45 +246,37 @@ func TestRollUpHorizonBound(t *testing.T) {
 	}
 }
 
-// 4: migration from v16 to v17 adds chunks index and drops commands.
-func TestMigrationV16ToV17(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "s.db")
-	// Open fresh (v17), then roll back the recorded version to simulate v16
-	// with a commands table present: recreate commands, drop index, set 16.
-	s, err := openStore(path, nil, maxConns, fixedClock(testBase), testVersion)
-	if err != nil {
-		t.Fatal(err)
+// TestIndexNeedsNoSchemaVersion: a database from before the chunks index
+// gets it, and stays one that the previous release opens (a rolled-back
+// upgrade).
+func TestIndexNeedsNoSchemaVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	open := func() *Store {
+		s, err := openStore(path, nil, maxConns, fixedClock(testBase), testVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
 	}
+	s := open()
 	if _, err := s.db.Exec(`DROP INDEX idx_chunks_conn`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.Exec(`CREATE TABLE commands(id TEXT PRIMARY KEY)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.Exec(`DELETE FROM schema_migrations WHERE version = 17`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s2, err := openStore(path, nil, maxConns, fixedClock(testBase), testVersion)
-	if err != nil {
+	s = open()
+	defer func() { _ = s.Close() }()
+	var have, version int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_chunks_conn'`).Scan(&have); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = s2.Close() }()
-	var n int
-	if err := s2.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&n); err != nil {
+	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if n != 17 {
-		t.Fatalf("version: got %d, want 17", n)
-	}
-	var idx, tbl int
-	_ = s2.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_chunks_conn'`).Scan(&idx)
-	_ = s2.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='commands'`).Scan(&tbl)
-	if idx != 1 || tbl != 0 {
-		t.Fatalf("idx_chunks_conn=%d commands=%d, want 1/0", idx, tbl)
+	const known = 16 // the schema v0.11.0 knows
+	if have != 1 || version != known {
+		t.Fatalf("index %d, schema v%d, want 1 and v%d", have, version, known)
 	}
 }
 
