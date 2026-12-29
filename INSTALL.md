@@ -324,43 +324,67 @@ Assistant or other clients.
 
 ## Backups
 
-`foxess-local backup` writes one `.tar.gz` holding a consistent copy of the database (safe to run while the service is up), the token store, the certificate manifest and its files, your settings, and `config.toml`, with a manifest recording each file's SHA-256. The archive holds private keys and token hashes and is **not encrypted** — keep it somewhere only you can read, and never send it to the cloud or a public place.
+`foxess-local backup FILE` writes one `.tar.gz` with a consistent copy of
+the database (history and the settings made in the web UI), the tokens,
+the certificates and `config.toml`. The service can keep running.
+
+**The file is a secret.** It holds private keys and is not encrypted: keep
+it where only you can read it. Copy it to another machine too, or it goes
+with the SD card.
 
 ```bash
-sudo -u foxess /usr/local/bin/foxess-local backup -config /etc/foxess-local/config.toml /var/backups/foxess-local-$(date +%Y%m%d-%H%M).tar.gz
+sudo install -d -m 0700 -o foxess -g foxess /var/backups/foxess-local
+sudo -u foxess /var/lib/foxess-local/bin/foxess-local backup \
+  /var/backups/foxess-local/$(date +%F-%H%M).tar.gz
 ```
 
-It refuses to overwrite an existing file, so each run makes a new one; prune old ones yourself. Schedule it daily with a systemd timer or cron, for example (as `foxess`):
+It never overwrites a file. For a daily backup that keeps the last 14,
+create `/etc/systemd/system/foxess-local-backup.service`:
 
 ```ini
-# /etc/systemd/system/foxess-local-backup.service
 [Unit]
-Description=Back up foxess-local state
+Description=Back up foxess-local
+
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/foxess-local backup -config /etc/foxess-local/config.toml /var/backups/foxess-local-%Y%m%d.tar.gz
+User=foxess
+ExecStart=/bin/sh -c 'exec /var/lib/foxess-local/bin/foxess-local backup /var/backups/foxess-local/$$(date +%%F-%%H%%M).tar.gz'
+ExecStartPost=/bin/sh -c 'ls -1t /var/backups/foxess-local/*.tar.gz | tail -n +15 | xargs -r rm --'
+```
 
-# /etc/systemd/system/foxess-local-backup.timer
+and `/etc/systemd/system/foxess-local-backup.timer`:
+
+```ini
 [Unit]
 Description=Daily foxess-local backup
+
 [Timer]
 OnCalendar=daily
 Persistent=true
+
 [Install]
 WantedBy=timers.target
 ```
 
-or a cron line (`30 3 * * * foxess /usr/local/bin/foxess-local backup -config /etc/foxess-local/config.toml /var/backups/foxess-local-$(date +\%Y\%m\%d).tar.gz`).
+then `sudo systemctl daemon-reload && sudo systemctl enable --now
+foxess-local-backup.timer`.
 
-**Restoring** validates the whole archive (manifest, hashes, database integrity and schema age) before changing anything, and refuses to run while the service is up. Stop it first, then:
+**To restore**, on the same machine or on a new one after a normal
+install:
 
 ```bash
 sudo systemctl stop foxess-local
-sudo -u foxess /usr/local/bin/foxess-local restore -config /etc/foxess-local/config.toml /path/to/backup.tar.gz
+sudo -u foxess /var/lib/foxess-local/bin/foxess-local restore -force FILE
 sudo systemctl start foxess-local
 ```
 
-On a new machine, install foxess-local first, then restore the same way (use the new machine's config path with `-config`); the backed-up `config.toml` is written *beside* the current one as `config.toml.restored-<timestamp>` for you to review and adopt, never over it. Restoring over existing data needs `-force`, which keeps the replaced files aside under a timestamped `.foxess-pre-restore-*` directory first.
+The archive must be readable by the `foxess` user. It is checked in full
+first, and the restore replaces everything or nothing. `-force` lets it
+replace existing data (a new install already has a token): each replaced
+file stays beside the new one as `….before-restore-<time>`; delete those
+once you are satisfied. The tokens are then the backed-up ones. Your
+current `config.toml` is never changed: the backed-up one is written next
+to it, or in `/var/lib/foxess-local`, as `config.toml.restored-<time>`.
 
 ## Uninstall
 

@@ -79,7 +79,7 @@ func TestRoundTrip(t *testing.T) {
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	wg.Go(func() {
-		db, err := sql.Open("sqlite", "file:"+cfg.Store.Path+"?mode=rwc&_busy_timeout=5000")
+		db, err := sql.Open("sqlite", "file:"+cfg.Store.Path+"?mode=rw&_pragma=busy_timeout(5000)")
 		if err != nil {
 			return
 		}

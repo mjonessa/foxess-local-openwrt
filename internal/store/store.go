@@ -648,21 +648,15 @@ func (s *Store) backfillEPS() error {
 	return nil
 }
 
-// migrate applies the schema, guarded by schema_migrations; idempotent on
-// an existing database. Each version applies only when the recorded
-// version is below it, so a v1 database upgrades in place.
-func migrate(db *sql.DB, path string) error {
-	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER NOT NULL)"); err != nil {
-		return err
-	}
-	var n int
-	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").Scan(&n); err != nil {
-		return err
-	}
-	migrations := []struct {
-		version int
-		ddl     string
-	}{
+// migration is one schema step.
+type migration struct {
+	version int
+	ddl     string
+}
+
+// schemaMigrations are the schema steps, oldest first.
+func schemaMigrations() []migration {
+	return []migration{
 		{1, schemaV1},
 		{2, schemaV2},
 		{3, schemaV3},
@@ -680,7 +674,27 @@ func migrate(db *sql.DB, path string) error {
 		{15, schemaV15},
 		{16, schemaV16},
 	}
-	latest := migrations[len(migrations)-1].version
+}
+
+// LatestSchema is the newest schema version this binary knows.
+func LatestSchema() int {
+	m := schemaMigrations()
+	return m[len(m)-1].version
+}
+
+// migrate applies the schema, guarded by schema_migrations; idempotent on
+// an existing database. Each version applies only when the recorded
+// version is below it, so a v1 database upgrades in place.
+func migrate(db *sql.DB, path string) error {
+	migrations := schemaMigrations()
+	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER NOT NULL)"); err != nil {
+		return err
+	}
+	var n int
+	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").Scan(&n); err != nil {
+		return err
+	}
+	latest := LatestSchema()
 	if n > latest {
 		// a newer binary wrote it (this one is a rollback): running old
 		// code against a newer schema is never safe (install review G3)
@@ -720,9 +734,6 @@ func migrateStep(db *sql.DB, version int, ddl string) error {
 	}
 	return nil
 }
-
-// LatestSchemaVersion is the newest schema this binary knows.
-const LatestSchemaVersion = 16
 
 // snapshotHeadroom is the free space kept beyond a pre-migration copy.
 const snapshotHeadroom = 64 << 20
