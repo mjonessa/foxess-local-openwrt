@@ -153,9 +153,9 @@ func TestRollUpPartialBucketThenAdvance(t *testing.T) {
 	if err != nil || len(got) != 1 {
 		t.Fatalf("HistoryBuckets: %v, %d rows", err, len(got))
 	}
-	// One sample integrates to the window end, capped at maxSampleGap.
-	if got[0].SolWh != 1000*15/3600 {
-		t.Fatalf("sol_wh = %d, want %d", got[0].SolWh, 1000*15/3600)
+	// One sample → 1 * 5 s of energy.
+	if got[0].SolWh != 1000*5/3600 {
+		t.Fatalf("sol_wh = %d, want %d", got[0].SolWh, 1000*5/3600)
 	}
 }
 

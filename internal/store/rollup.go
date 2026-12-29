@@ -12,9 +12,10 @@ import (
 // bucketLen is the rollup period (15 minutes, UTC-aligned).
 const bucketLen = 15 * time.Minute
 
-// maxSampleGap caps how long one sample counts: three poll intervals,
-// so a missed poll or two still adds up while an outage does not.
-// nominalGap is the newest sample's, whose successor is yet to come.
+// maxSampleGap is the longest a sample can stand for: three poll
+// intervals, so a missed poll or two still adds up. A longer gap is an
+// outage: the sample before it, like the newest one, counts for one
+// poll interval (nominalGap).
 const (
 	maxSampleGap = 15 * time.Second
 	nominalGap   = 5 * time.Second
@@ -29,7 +30,7 @@ const rollupMaxAge = 370 * 24 * time.Hour
 // Agg is one rollup row: per-series stats of all samples in
 // [TS, TS+bucketLen). Wh values hold each sample until the next one
 // (also across the bucket's end, so nothing is lost between two
-// buckets), for at most maxSampleGap.
+// buckets), or for nominalGap when an outage follows.
 type Agg struct {
 	TS time.Time
 	// per series: avg/min/max W and energy Wh.
@@ -196,7 +197,10 @@ type energy struct {
 }
 
 func (e *energy) add(p powers, held time.Duration) {
-	sec := min(max(held, 0), maxSampleGap).Seconds()
+	if held > maxSampleGap {
+		held = nominalGap
+	}
+	sec := held.Seconds()
 	e.sol += float64(p.sol) * sec
 	e.haus += float64(p.haus) * sec
 	e.gridImp += float64(max(p.grid, 0)) * sec
@@ -251,11 +255,7 @@ func (s *Store) windowEnergy(a *Agg, from, to time.Time) (err error) {
 		}
 	}
 	if !prevTS.IsZero() {
-		held := nominalGap
-		if s.now().Sub(prevTS) > maxSampleGap+nominalGap { // the next is long overdue
-			held = maxSampleGap
-		}
-		sum.add(prev, held)
+		sum.add(prev, nominalGap)
 	}
 	sum.store(a)
 	return nil
