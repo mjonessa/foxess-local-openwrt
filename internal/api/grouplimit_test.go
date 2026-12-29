@@ -55,7 +55,7 @@ func TestPutScheduleExportLimit(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("PUT /schedule: %d %s", rr.Code, rr.Body.String())
 	}
-	var got schedule
+	var got scheduleBody
 	decodeJSON(t, rr, &got)
 	if e := got.Groups[0].ExportLimitW; e == nil || *e != 0 {
 		t.Fatalf("read-back export_limit_w %v, want 0", e)

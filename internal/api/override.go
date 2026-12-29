@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"foxesslocal/internal/gateway"
+	"foxesslocal/internal/schedule"
 )
 
 // The schedule override (D-029): a force charge or force discharge
@@ -40,9 +41,6 @@ const (
 	overrideRetry = time.Minute
 	// overrideIdle: the expiry loop's wake-up with nothing to do.
 	overrideIdle = time.Hour
-	// dayEndMinute is the latest window end, half-open: a group's last
-	// end minute is 23:59.
-	dayEndMinute = 24 * 60
 	// overrideMinMinutes: a group's end must be after its start, and it
 	// runs through its end minute, so a window spans two minutes or more.
 	overrideMinMinutes = 2
@@ -177,83 +175,6 @@ func (r overrideRequest) validateForce() *problem {
 	return nil
 }
 
-// overridePlan is where an override goes in the table.
-type overridePlan struct {
-	group int           // 1..8
-	end   int           // the window's end, minutes, half-open (may be before the asked end)
-	base  ScheduleGroup // the group it runs inside (zero: none)
-}
-
-// planOverride places a window from lo to hi (minutes of the inverter's
-// day, hi exclusive; a group's window is [start, end + 1 min)) in sched. own is the group the override already
-// holds (0: none); it is not a conflict. The first enabled group by
-// index whose window holds the time runs (activeMode), and two enabled
-// windows may nest but not cross (checkScheduleOverlap). So:
-//   - the window is cut short where another group's window begins inside
-//     it, or where a window it starts inside ends first; it then lies
-//     inside (or beside) every group it meets;
-//   - it takes the lowest free group below every group it lies inside, so
-//     it runs before them.
-//
-// The owner's groups never move: each group's parameter block (57000 +
-// 50·(k−1): import / export limit, PV) belongs to its slot.
-func planOverride(sched Schedule, lo, hi, own int) (overridePlan, *problem) {
-	if !sched.Enabled {
-		return overridePlan{}, overrideUnavailable("the inverter's scheduler is off; an override would turn on every group with it")
-	}
-	hi = trimWindow(sched, lo, hi, own)
-	first, base := innermost(sched, lo, hi, own)
-	if own > 0 && own < first {
-		return overridePlan{group: own, end: hi, base: base}, nil
-	}
-	for _, g := range sched.Groups {
-		if g.Index < first && !g.Enabled && g.Index != own {
-			return overridePlan{group: g.Index, end: hi, base: base}, nil
-		}
-	}
-	detail := "every schedule group is in use"
-	if first <= scheduleGroups {
-		detail = fmt.Sprintf("no free group runs before group %d (%s %s–%s), which holds this time; keep group 1 disabled so an override always has a place", first, base.WorkMode, base.Start, base.End)
-	}
-	return overridePlan{}, &problem{Title: titleOverrideUnavailable, Code: "override_no_group", Detail: detail}
-}
-
-// trimWindow cuts the window's end until no other enabled group's window
-// crosses it.
-func trimWindow(sched Schedule, lo, hi, own int) int {
-	for cut := true; cut; {
-		cut = false
-		for _, g := range sched.Groups {
-			if !g.Enabled || g.Index == own {
-				continue
-			}
-			glo, ghi := minuteOf(g.Start), endMinuteOf(g.End)
-			switch {
-			case ghi <= lo || glo >= hi: // apart
-			case glo <= lo && hi <= ghi: // inside it
-			case glo > lo: // it starts inside the window
-				hi, cut = glo, true
-			default: // the window starts inside it and outlasts it
-				hi, cut = ghi, true
-			}
-		}
-	}
-	return hi
-}
-
-// innermost is the lowest-index enabled group the window lies inside
-// (scheduleGroups+1 and a zero group: none).
-func innermost(sched Schedule, lo, hi, own int) (int, ScheduleGroup) {
-	first := scheduleGroups + 1
-	var base ScheduleGroup
-	for _, g := range sched.Groups {
-		if g.Enabled && g.Index != own && minuteOf(g.Start) <= lo && hi <= endMinuteOf(g.End) && g.Index < first {
-			first, base = g.Index, g
-		}
-	}
-	return first, base
-}
-
 // Problem titles and helpers of the override.
 const (
 	titleOverrideUnavailable = "Schedule override unavailable"
@@ -263,6 +184,15 @@ const (
 
 func overrideUnavailable(detail string) *problem {
 	return &problem{Title: titleOverrideUnavailable, Code: "override_unavailable", Detail: detail}
+}
+
+// noPlace is the problem for an override the table has no place for.
+func noPlace(no *schedule.Refusal) *problem {
+	p := overrideUnavailable(no.Detail)
+	if no.NoGroup {
+		p.Code = "override_no_group"
+	}
+	return p
 }
 
 // loadOverride reads the active override (nil: none).
@@ -457,39 +387,39 @@ func (s *Server) handleOverridePut(w http.ResponseWriter, r *http.Request, tk To
 func (s *Server) applyOverride(ctx context.Context, tk Token, cur *schedOverride, req overrideRequest,
 	sched Schedule, asOf, wall, now time.Time,
 ) (*schedOverride, commandResponse) {
-	nowMin := minuteOfDay(wall)
+	nowMin := schedule.MinuteOfDay(wall)
 	lo, own := windowStart(cur, sched, asOf, wall)
-	hi := askedEnd(wall, req.Until.Sub(now))
+	hi := schedule.AskedEnd(wall, req.Until.Sub(now))
 	if hi <= nowMin {
 		return nil, commandResponse{status: http.StatusConflict, body: *overrideUnavailable(
 			"the inverter's day ends before the override can start; retry after midnight (inverter time)")}
 	}
-	plan, p := planOverride(sched, lo, hi, own)
-	if p != nil {
-		return nil, commandResponse{status: http.StatusConflict, body: *p}
+	plan, no := schedule.PlanOverride(sched, lo, hi, own)
+	if no != nil {
+		return nil, commandResponse{status: http.StatusConflict, body: *noPlace(no)}
 	}
-	if plan.end <= nowMin {
+	if plan.End <= nowMin {
 		return nil, commandResponse{status: http.StatusConflict, body: *overrideUnavailable("another group's window begins now")}
 	}
-	if plan.end-lo < overrideMinMinutes {
+	if plan.End-lo < overrideMinMinutes {
 		return nil, commandResponse{status: http.StatusConflict, body: *overrideUnavailable(
 			"the window would be under two minutes (a group runs through its end minute, which must be after its start); ask for a later until")}
 	}
 	table := tableRequest(sched)
-	if own > 0 && own != plan.group {
+	if own > 0 && own != plan.Group {
 		table.Groups[own-1] = clearedGroup(own)
 	}
 	g := overrideGroup(plan, req, lo)
-	table.Groups[plan.group-1] = g
+	table.Groups[plan.Group-1] = g
 	dayStart := time.Date(wall.Year(), wall.Month(), wall.Day(), 0, 0, 0, 0, wall.Location())
-	until := now.Add(dayStart.Add(time.Duration(plan.end) * time.Minute).Sub(wall)).Truncate(time.Second)
+	until := now.Add(dayStart.Add(time.Duration(plan.End) * time.Minute).Sub(wall)).Truncate(time.Second)
 	next := &schedOverride{
 		Holder: tk.Name, HolderID: tk.ID, Role: tk.Role,
 		Mode: req.Mode, FdSocPct: g.FdSocPct, FdPwrW: g.FdPwrW, ExportLimitW: g.ExportLimitW,
-		Group: plan.group, Day: wall.Format(time.DateOnly), Start: g.Start, End: g.End,
+		Group: plan.Group, Day: wall.Format(time.DateOnly), Start: g.Start, End: g.End,
 		Until: until.UTC(), Asked: req.Until.UTC(), Since: now.UTC(), Written: now,
 	}
-	renewal := cur != nil && own == plan.group && lo == minuteOf(cur.Start) && cur.Mode == req.Mode
+	renewal := cur != nil && own == plan.Group && lo == schedule.MinuteOf(cur.Start) && cur.Mode == req.Mode
 	if renewal {
 		next.Since = cur.Since
 	}
@@ -531,52 +461,28 @@ func (s *Server) commitOverride(ctx context.Context, tk Token, cur, next *schedO
 	return resp
 }
 
-// minutesPerHour converts minutes of the day to HH:MM.
-const minutesPerHour = 60
-
-// minuteOfDay is t's minute of its day.
-func minuteOfDay(t time.Time) int { return t.Hour()*minutesPerHour + t.Minute() }
-
-// hhmmOf is minutes of the day as HH:MM.
-func hhmmOf(m int) string { return hhmm(m/minutesPerHour, m%minutesPerHour) }
-
 // windowStart is the window's start and the group the override holds
 // (0: none): a running override keeps its start (a renewal moves the
 // end), else it starts now.
 func windowStart(cur *schedOverride, sched Schedule, asOf, wall time.Time) (int, int) {
-	nowMin := minuteOfDay(wall)
+	nowMin := schedule.MinuteOfDay(wall)
 	if cur == nil || !cur.ownsGroup(sched, asOf) {
 		return nowMin, 0
 	}
-	if cur.Day == wall.Format(time.DateOnly) && minuteOf(cur.Start) <= nowMin && nowMin < endMinuteOf(cur.End) {
-		return minuteOf(cur.Start), cur.Group
+	if cur.Day == wall.Format(time.DateOnly) && schedule.MinuteOf(cur.Start) <= nowMin && nowMin < schedule.EndMinuteOf(cur.End) {
+		return schedule.MinuteOf(cur.Start), cur.Group
 	}
 	return nowMin, cur.Group
-}
-
-// askedEnd is the asked end (ahead of now) on the inverter's clock, in
-// minutes of its day rounded up; a window cannot pass midnight (the
-// holder renews after it).
-func askedEnd(wall time.Time, ahead time.Duration) int {
-	at := wall.Add(ahead)
-	if at.Format(time.DateOnly) != wall.Format(time.DateOnly) {
-		return dayEndMinute
-	}
-	hi := minuteOfDay(at)
-	if at.Second() > 0 || at.Nanosecond() > 0 {
-		hi++
-	}
-	return min(hi, dayEndMinute)
 }
 
 // overrideGroup is the override's schedule group (max SoC and min SoC on
 // grid from the group it runs inside; else 100 / 10). Its export limit is
 // the asked one, else none: the group's parameter block may still hold
 // an earlier window's.
-func overrideGroup(plan overridePlan, req overrideRequest, lo int) scheduleGroupReq {
+func overrideGroup(plan schedule.Plan, req overrideRequest, lo int) scheduleGroupReq {
 	maxSoc, minSoc := socMaxPct, slotSocMinPct
-	if plan.base.Enabled {
-		maxSoc, minSoc = plan.base.MaxSocPct, plan.base.MinSocOnGridPct
+	if plan.Base.Enabled {
+		maxSoc, minSoc = plan.Base.MaxSocPct, plan.Base.MinSocOnGridPct
 	}
 	exp := exportLimitNone
 	if req.ExportLimitW != nil {
@@ -590,7 +496,7 @@ func overrideGroup(plan overridePlan, req overrideRequest, lo int) scheduleGroup
 		fdPwr = *req.FdPwrW
 	}
 	return scheduleGroupReq{
-		Index: plan.group, Enabled: true, Start: hhmmOf(lo), End: hhmmOf(plan.end - 1), WorkMode: req.Mode,
+		Index: plan.Group, Enabled: true, Start: schedule.Clock(lo), End: schedule.Clock(plan.End - 1), WorkMode: req.Mode,
 		MaxSocPct: maxSoc, MinSocOnGridPct: minSoc, FdSocPct: fdSoc, FdPwrW: fdPwr, ExportLimitW: &exp,
 	}
 }

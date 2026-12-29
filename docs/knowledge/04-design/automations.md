@@ -84,7 +84,7 @@ power. foxess-local places and clears the window:
   parameter blocks would no longer match their windows;
 - an inverter window longer than the lease, ended early by foxess-local:
   if foxess-local stops, the inverter would run on to the long end.
-**Traces**: `internal/api::TestPlanOverride`, `TestScheduleOverrideStart`,
+**Traces**: `internal/schedule::TestPlanOverride`, `TestScheduleOverrideStart`,
 `TestScheduleOverrideRenew`, `TestScheduleOverrideDelete`,
 `TestScheduleOverrideExpiry`, `TestScheduleOverrideOwnerChanged`,
 `TestScheduleOverrideRefusals`, `TestRunOverridesExpiry` (synctest);

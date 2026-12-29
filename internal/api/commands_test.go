@@ -70,11 +70,11 @@ func TestPutWorkModeInvalid(t *testing.T) {
 
 // scheduleWith builds the spec's 8-group table from the two given
 // groups (1 and 2), groups 3..8 zeroed (self-use).
-func scheduleWith(g1, g2 scheduleGroup) schedule {
+func scheduleWith(g1, g2 scheduleGroup) scheduleBody {
 	z := func(i int) scheduleGroup {
 		return scheduleGroup{Index: i, Enabled: false, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse}
 	}
-	return schedule{Enabled: true, Groups: []scheduleGroup{g1, g2, z(3), z(4), z(5), z(6), z(7), z(8)}}
+	return scheduleBody{Enabled: true, Groups: []scheduleGroup{g1, g2, z(3), z(4), z(5), z(6), z(7), z(8)}}
 }
 
 // TestPutSchedule: valid 2-group table → 200 with the normalized table;
@@ -89,7 +89,7 @@ func TestPutSchedule(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("PUT /schedule: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
 	}
-	var got schedule
+	var got scheduleBody
 	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
 		t.Fatalf("body: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestPutScheduleDisabledMaster(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("PUT /schedule (master disabled): got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
 	}
-	var got schedule
+	var got scheduleBody
 	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
 		t.Fatalf("body: %v", err)
 	}
@@ -360,7 +360,7 @@ func TestPutWorkModeRefused(t *testing.T) {
 // TestPutScheduleGroupCount: not exactly 8 groups → 400 invalid_value.
 func TestPutScheduleGroupCount(t *testing.T) {
 	h := newHarness(t)
-	body := schedule{Enabled: false, Groups: []scheduleGroup{
+	body := scheduleBody{Enabled: false, Groups: []scheduleGroup{
 		{Index: 1, Enabled: false, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse},
 		{Index: 2, Enabled: false, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse},
 	}}

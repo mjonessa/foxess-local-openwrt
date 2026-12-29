@@ -119,7 +119,7 @@ manifest = "` + manifest + `"
 }
 
 // TestCaMaterialBootstrapsT2Anchor: with no certgen output present,
-// caMaterial self-mints the T2 small-key anchor on first start — the
+// certgen.CAMaterial self-mints the T2 small-key anchor on first start — the
 // embedded G3C public certificate plus the small scalar k (no operator
 // cert files), cached in the standard location (the cert_manifest
 // directory); a second call reuses the cache instead of re-minting.
@@ -127,9 +127,9 @@ func TestCaMaterialBootstrapsT2Anchor(t *testing.T) {
 	cfg, dir := t2BootstrapConfig(t)
 	manifest := filepath.Join(dir, "cert-manifest.json")
 
-	ca, err := caMaterial(cfg)
+	ca, err := certgen.CAMaterial(cfg.Certs.Manifest)
 	require.NoError(t, err)
-	require.Len(t, ca, 1)
+	require.FileExists(t, ca.KeyPEM)
 	require.FileExists(t, manifest)
 
 	m, err := certgen.LoadManifest(manifest)
@@ -150,7 +150,7 @@ func TestCaMaterialBootstrapsT2Anchor(t *testing.T) {
 	}
 	require.True(t, sanFound, "leaf carries the built-in cloud iPAddress SAN (no [identity] config)")
 
-	_, err = caMaterial(cfg)
+	_, err = certgen.CAMaterial(cfg.Certs.Manifest)
 	require.NoError(t, err)
 	again, err := os.ReadFile(filepath.Join(dir, "cert.pem")) //nolint:gosec // G304: test-owned temp dir
 	require.NoError(t, err)
@@ -164,7 +164,7 @@ func TestCaMaterialBootstrapsT2Anchor(t *testing.T) {
 // issuer).
 func TestCaMaterialHealsPartialT2Material(t *testing.T) {
 	cfg, dir := t2BootstrapConfig(t)
-	_, err := caMaterial(cfg)
+	_, err := certgen.CAMaterial(cfg.Certs.Manifest)
 	require.NoError(t, err)
 	issuerPath := filepath.Join(dir, "issuer.pem")
 	keyPath := filepath.Join(dir, "issuer-key.pem")
@@ -174,7 +174,7 @@ func TestCaMaterialHealsPartialT2Material(t *testing.T) {
 	// The crash: the first write landed, the second never did.
 	require.NoError(t, os.Remove(keyPath))
 
-	_, err = caMaterial(cfg)
+	_, err = certgen.CAMaterial(cfg.Certs.Manifest)
 	require.NoError(t, err)
 	require.FileExists(t, issuerPath)
 	require.FileExists(t, keyPath, "a missing issuer key must trigger the rebuild")

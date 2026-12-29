@@ -258,7 +258,7 @@ type stateBody struct {
 	WorkMode           string       `json:"work_mode"`
 	MeterCompensationW int          `json:"meter_compensation_w"`
 	Limits             limitsBody   `json:"limits"`
-	Schedule           schedule     `json:"schedule"`
+	Schedule           scheduleBody `json:"schedule"`
 	ForwardMode        string       `json:"forward_mode"`
 	Identity           identityBody `json:"identity"`
 }
@@ -306,7 +306,7 @@ type limitsBody struct {
 	ExportCurrentA *float64 `json:"export_current_a"`
 }
 
-type schedule struct {
+type scheduleBody struct {
 	Enabled bool            `json:"enabled"`
 	Groups  []scheduleGroup `json:"groups"`
 }

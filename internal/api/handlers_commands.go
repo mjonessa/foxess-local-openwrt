@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"foxesslocal/internal/gateway"
+	"foxesslocal/internal/schedule"
 )
 
 // commandResponse is one terminal outcome of a synchronous write:
@@ -551,7 +552,7 @@ type scheduleWindow struct {
 
 // scheduleGroups is the 48010 group count (the spec's Schedule.groups
 // fixed size).
-const scheduleGroups = 8
+const scheduleGroups = schedule.Groups
 
 // hhmmZero is the normalized zero time for unused groups.
 const hhmmZero = "00:00"

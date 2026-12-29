@@ -177,7 +177,7 @@ func scanPEMFile(path string) (int, error) {
 	for rest := data; len(rest) > 0; {
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
-		if block == nil || block.Type != pemCertType {
+		if block == nil || block.Type != certgen.PEMCertificate {
 			break
 		}
 		cert, perr := x509.ParseCertificate(block.Bytes)
@@ -200,7 +200,7 @@ func scanPEMFile(path string) (int, error) {
 // writes cert.pem, key.pem, and cert-manifest.json into -out.
 func certgenRun(args []string) int {
 	fs := flag.NewFlagSet("certgen", flag.ExitOnError)
-	ips := fs.String("ip", defaultLeafIP.String(), "comma-separated leaf iPAddress SANs")
+	ips := fs.String("ip", certgen.DefaultLeafIP.String(), "comma-separated leaf iPAddress SANs")
 	hosts := fs.String("host", "", "comma-separated leaf DNS SANs")
 	anchor := fs.String("anchor", string(certgen.AnchorSelfSigned), "anchor kind: selfsigned|small-key|extracted-ca|own-ca")
 	issuer := fs.String("issuer", "", "issuer cert PEM (all anchors except selfsigned)")
