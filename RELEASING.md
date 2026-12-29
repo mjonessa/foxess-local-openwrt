@@ -150,8 +150,8 @@ The steps it runs, for doing them by hand:
    diff dist/SHA256SUMS /tmp/draft/SHA256SUMS   # identical: reproducible
    ```
 
-3. Sign, as the account that holds the key (`SIGN_KEY`, default
-   `/home/nfarrell/foxess-key/foxess-local.key`):
+3. Sign, as the account that holds the key (`SIGN_KEY`, set in
+   `local.mk` — git-ignored — or on the make command line):
    `make -C <this checkout> sign VERSION=v0.2.0` (minisign asks for the
    key password). `make release` leaves `dist/SHA256SUMS.minisig` as an
    empty file that account may write; the build account reads the result.
