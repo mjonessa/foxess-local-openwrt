@@ -10,43 +10,168 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"foxesslocal/internal/config"
+	"foxesslocal/internal/diskspace"
 	"foxesslocal/internal/store"
 
 	// registers the pure-Go SQLite driver (pure-Go, C-006).
 	_ "modernc.org/sqlite"
 )
 
-const (
-	maxEntries   = 16
-	maxFileBytes = 128 << 20
-	maxTotal     = 512 << 20
-)
+// maxEntries bounds the archive: more files than a backup ever holds.
+const maxEntries = 16
 
 // allowedNames is every archive entry besides manifest.json.
 var allowedNames = map[string]bool{
 	archiveDBName: true, archiveTokensName: true, archiveCertName: true,
-	"cert.pem": true, "key.pem": true, "issuer-key.pem": true, archiveConfigName: true,
+	"cert.pem": true, "key.pem": true, "issuer.pem": true, "issuer-key.pem": true, archiveConfigName: true,
+}
+
+const (
+	// restoringSuffix marks a restored file not yet in place.
+	restoringSuffix = ".restoring"
+	// asideInfix precedes the timestamp in a replaced file's new name.
+	asideInfix = ".before-restore-"
+)
+
+// copiesNeeded: a file is unpacked, then copied to its place.
+const copiesNeeded = 2
+
+// renameFile is os.Rename (a test makes one fail).
+var renameFile = os.Rename
+
+// checkEntrySize bounds an entry before it is unpacked: the database by
+// the free space, with room to spare, anything else by a fixed limit.
+func checkEntrySize(name string, size int64, free uint64) error {
+	switch {
+	case size < 0:
+		return fmt.Errorf("archive entry %q has a bad size", name)
+	case name != archiveDBName && size > maxSmallFile:
+		return fmt.Errorf("archive entry %q is too large (%d bytes)", name, size)
+	case uint64(size)+backupHeadroom > free:
+		return fmt.Errorf("not enough free space for %q (%d MB)", name, size/diskspace.MiB)
+	}
+	return nil
+}
+
+// swap is the renames of one restore, to be undone if one fails.
+type swap struct {
+	done []move
+	kept []string // the replaced files' new names
+}
+
+type move struct{ from, to string }
+
+func (s *swap) rename(from, to string) error {
+	if err := renameFile(from, to); err != nil {
+		return err
+	}
+	s.done = append(s.done, move{from, to})
+	return nil
+}
+
+// setAside moves a live file out of the way, if there is one.
+func (s *swap) setAside(from, to string) error {
+	if !fileExists(from) {
+		return nil
+	}
+	if err := s.rename(from, to); err != nil {
+		return err
+	}
+	s.kept = append(s.kept, to)
+	return nil
+}
+
+// replace puts t's prepared file in place of the live one. A database's
+// log files move with it, under the names SQLite expects.
+func (s *swap) replace(t target, aside string) error {
+	suffixes := []string{""}
+	if t.archive == archiveDBName {
+		suffixes = append(suffixes, "-wal", "-shm")
+	}
+	for _, x := range suffixes {
+		if err := s.setAside(t.path+x, t.path+aside+x); err != nil {
+			return err
+		}
+	}
+	return s.rename(t.path+restoringSuffix, t.path)
+}
+
+// undo reverses the renames, the last first.
+func (s *swap) undo() error {
+	var err error
+	for _, v := range slices.Backward(s.done) {
+		err = errors.Join(err, os.Rename(v.to, v.from))
+	}
+	return err
+}
+
+// install puts the staged files in place. Everything that can fail for
+// lack of space or permission happens before the first live file moves;
+// from then on it only renames within a directory, and a failure undoes
+// what was done. It returns the replaced files' new names.
+func install(cfg *config.Config, m *Manifest, staging string, present []target, aside string) ([]string, error) {
+	defer func() {
+		for _, t := range present { // none is left after a success
+			_ = os.Remove(t.path + restoringSuffix)
+		}
+	}()
+	for _, t := range present {
+		if err := prepare(cfg, filepath.Join(staging, t.archive), t.path, fileMode(m, t.archive)); err != nil {
+			return nil, err
+		}
+	}
+	var s swap
+	for _, t := range present {
+		if err := s.replace(t, aside); err != nil {
+			return nil, errors.Join(err, s.undo())
+		}
+	}
+	for _, t := range present {
+		_ = syncDir(filepath.Dir(t.path)) // in place already; this only hurries the flush
+	}
+	return s.kept, nil
+}
+
+// prepare writes one staged file next to where it will go.
+func prepare(cfg *config.Config, staged, dst string, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(dst), stateDirMode); err != nil {
+		return err
+	}
+	chownLike(cfg.StateDir, filepath.Dir(dst))
+	_ = os.Remove(dst + restoringSuffix) // from an interrupted restore
+	if err := copyFile(staged, dst+restoringSuffix, mode); err != nil {
+		return err
+	}
+	chownLike(cfg.StateDir, dst+restoringSuffix)
+	return nil
 }
 
 // Restore validates the archive at in completely — manifest, hashes,
 // sizes, SQLite integrity, and schema age — before changing anything,
-// then installs it into cfg's state. With force, existing files are
-// kept aside under a timestamped name first; without it, any existing
-// target refuses the restore. Stale -wal/-shm files are removed so a
-// leftover WAL can never be replayed over the restored database. The
+// then installs it into cfg's state, all files or none. With force, the
+// files it replaces are kept beside the new ones under a timestamped
+// name; without it, any existing target refuses the restore. A leftover
+// -wal/-shm moves aside with its database: it would otherwise be
+// replayed over the restored one. The
 // config file is written beside the current one, never over it.
 //
-//nolint:gocognit,cyclop,gocyclo,funlen // validate, then install, then clean up: one ordered pass
+//nolint:gocognit,cyclop,gocyclo // validate, then install, then clean up: one ordered pass
 func Restore(cfg *config.Config, cfgPath, in string, force bool, now time.Time) error {
 	if err := ServiceInUse(cfg); err != nil {
 		return fmt.Errorf("restore: %w", err)
 	}
-	staging, err := os.MkdirTemp(filepath.Dir(in), ".restore-*")
+	// in the state directory: the service's user can write it, wherever
+	// the archive is
+	if err := os.MkdirAll(cfg.StateDir, stateDirMode); err != nil {
+		return err
+	}
+	staging, err := os.MkdirTemp(cfg.StateDir, ".restore-*")
 	if err != nil {
 		return err
 	}
@@ -78,40 +203,24 @@ func Restore(cfg *config.Config, cfgPath, in string, force bool, now time.Time) 
 			return fmt.Errorf("restore: %s already exists: stop the service and use -force to replace it (kept aside first)", t.path)
 		}
 	}
-	// Install: move replaced files aside first, then copy in.
-	var aside string
-	if force {
-		aside = filepath.Join(filepath.Dir(cfg.StateDir), ".foxess-pre-restore-"+now.Format("20060102-150405"))
-	}
-	for _, t := range present {
-		if err := os.MkdirAll(filepath.Dir(t.path), stateDirMode); err != nil {
-			return err
-		}
-		if fileExists(t.path) {
-			if err := moveAside(t.path, aside); err != nil {
-				return err
-			}
-		}
-		src := filepath.Join(staging, t.archive)
-		if err := copyFile(src, t.path, fileMode(m, t.archive)); err != nil {
-			return err
-		}
-	}
-	// Stale WAL/SHM must go: replaying a WAL from the old database over
-	// the restored one would corrupt it.
-	for _, suf := range []string{"-wal", "-shm"} {
-		_ = os.Remove(cfg.Store.Path + suf)
+	aside := asideInfix + now.Format("20060102-150405")
+	kept, err := install(cfg, m, staging, present, aside)
+	if err != nil {
+		return fmt.Errorf("restore: nothing was changed: %w", err)
 	}
 	if _, ok := entries[archiveConfigName]; ok {
-		if err := extractConfigBeside(cfgPath, filepath.Join(staging, archiveConfigName), now); err != nil {
-			return err
+		// the data is restored by now: this only spares a look in the archive
+		if at, err := keepConfig(cfg, cfgPath, filepath.Join(staging, archiveConfigName), now); err != nil {
+			fmt.Printf("restore: could not write the backed-up config.toml (%v): it is in the archive\n", err)
+		} else {
+			fmt.Printf("restore: the backed-up config is %s: compare it with the current one, which is unchanged\n", at)
 		}
 	}
 	fmt.Printf("restore: installed %s (schema v%d) from %s\n", cfg.Store.Path, m.SchemaVersion, in)
-	if aside != "" {
-		fmt.Printf("restore: replaced files kept aside in %s\n", aside)
+	for _, k := range kept {
+		fmt.Printf("restore: the previous file is kept as %s\n", k)
 	}
-	fmt.Println("restore: restart the service to use the restored state")
+	fmt.Println("restore: start the service to use the restored state")
 	return nil
 }
 
@@ -140,7 +249,6 @@ func extract(in, staging string) (map[string]bool, error) {
 	}
 	defer func() { _ = gz.Close() }()
 	seen := map[string]bool{}
-	var total int64
 	tr := tar.NewReader(gz)
 	for {
 		hdr, err := tr.Next()
@@ -163,12 +271,12 @@ func extract(in, staging string) (map[string]bool, error) {
 		if hdr.Typeflag != tar.TypeReg {
 			return nil, fmt.Errorf("archive entry %q is not a regular file", name)
 		}
-		if hdr.Size < 0 || hdr.Size > maxFileBytes {
-			return nil, fmt.Errorf("archive entry %q has a bad size %d", name, hdr.Size)
+		free, _, err := diskspace.Free(staging)
+		if err != nil {
+			return nil, err
 		}
-		total += hdr.Size
-		if total > maxTotal {
-			return nil, fmt.Errorf("archive exceeds %d bytes in total", maxTotal)
+		if err := checkEntrySize(name, hdr.Size, free/copiesNeeded); err != nil {
+			return nil, err
 		}
 		if seen[name] {
 			return nil, fmt.Errorf("archive has duplicate entry %q", name)
@@ -269,26 +377,8 @@ func checkDatabase(staging string) error {
 	if err != nil {
 		return err
 	}
-	if sv > store.LatestSchemaVersion {
-		return fmt.Errorf("database schema v%d is newer than this binary supports (v%d): restore with a newer foxess-local", sv, store.LatestSchemaVersion)
-	}
-	return nil
-}
-
-func moveAside(path, aside string) error {
-	if aside == "" {
-		return nil
-	}
-	if err := os.MkdirAll(aside, stateDirMode); err != nil {
-		return err
-	}
-	dst := filepath.Join(aside, filepath.Base(path))
-	if err := os.Rename(path, dst); err != nil {
-		// Cross-filesystem: fall back to copy + remove.
-		if err := copyFile(path, dst, secretFileMode); err != nil {
-			return err
-		}
-		return os.Remove(path)
+	if sv > store.LatestSchema() {
+		return fmt.Errorf("database schema v%d is newer than this binary supports (v%d): restore with a newer foxess-local", sv, store.LatestSchema())
 	}
 	return nil
 }
@@ -317,37 +407,35 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	if err := os.Chmod(dst, mode); err != nil {
 		return err
 	}
-	chownToStateDir(dst)
 	return nil
 }
 
-// chownToStateDir, when run as root, gives a restored file the owner
-// of the state directory so the unprivileged service can read it.
-func chownToStateDir(path string) {
+// chownLike gives path the owner of dir when run as root, so the
+// service's user can use a restored file.
+func chownLike(dir, path string) {
 	if os.Geteuid() != 0 {
 		return
 	}
-	parent, err := os.Stat(filepath.Dir(path))
+	fi, err := os.Stat(dir)
 	if err != nil {
 		return
 	}
-	st, ok := parent.Sys().(*syscall.Stat_t)
-	if !ok {
-		return
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		_ = os.Chown(path, int(st.Uid), int(st.Gid))
 	}
-	_ = os.Chown(path, int(st.Uid), int(st.Gid))
 }
 
-func extractConfigBeside(cfgPath, staged string, now time.Time) error {
-	if cfgPath == "" {
-		return errors.New("no config path to place the restored config beside")
-	}
-	dst := filepath.Join(filepath.Dir(cfgPath), "config.toml.restored-"+now.Format("20060102-150405"))
-	for i := 0; ; i++ {
-		if _, err := os.Lstat(dst); os.IsNotExist(err) {
-			break
+// keepConfig puts the backed-up config beside the current one for the
+// owner to compare, or in the state directory when the service's user,
+// who cannot write /etc/foxess-local, runs the restore. It returns where.
+func keepConfig(cfg *config.Config, cfgPath, staged string, now time.Time) (string, error) {
+	name := archiveConfigName + ".restored-" + now.Format("20060102-150405")
+	var err error
+	for _, dir := range []string{filepath.Dir(cfgPath), cfg.StateDir} {
+		dst := filepath.Join(dir, name)
+		if err = copyFile(staged, dst, secretFileMode); err == nil {
+			return dst, nil
 		}
-		dst = filepath.Join(filepath.Dir(cfgPath), fmt.Sprintf("config.toml.restored-%s-%d", now.Format("20060102-150405"), i+1))
 	}
-	return copyFile(staged, dst, secretFileMode)
+	return "", err
 }

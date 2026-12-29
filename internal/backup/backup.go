@@ -79,7 +79,10 @@ type target struct {
 // certSidecars are the files written beside the certificate manifest
 // (certgen and the runtime bootstrap); a backup holds every one that
 // exists next to the manifest.
-var certSidecars = []string{"cert.pem", "key.pem", "issuer-key.pem"}
+var certSidecars = []string{"cert.pem", "key.pem", "issuer.pem", "issuer-key.pem"}
+
+// maxSmallFile bounds every file but the database.
+const maxSmallFile = 16 << 20
 
 // targets lists every file for the given config, in archive order. The
 // database is handled specially (consistent copy, not a raw read).
@@ -125,7 +128,7 @@ func schemaVersion(path string) (int, error) {
 // its WAL) under SQLite's locking, so data written while the backup
 // runs lands in the copy or not, never torn.
 func vacuumCopy(src, dst string) error {
-	db, err := sql.Open("sqlite", "file:"+src+"?mode=rwc&_busy_timeout=5000")
+	db, err := sql.Open("sqlite", "file:"+src+"?mode=rw&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return err
 	}
@@ -201,6 +204,51 @@ func addEntry(tw *tar.Writer, m *Manifest, path, archive string, mode os.FileMod
 	return nil
 }
 
+// addSmall adds a file read in one go: the running service replaces the
+// token store, and a second read could see another version than the one
+// hashed.
+func addSmall(tw *tar.Writer, m *Manifest, path, archive string, mode os.FileMode) error {
+	f, err := os.Open(path) //nolint:gosec // G304: path is config-derived, not user input
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxSmallFile+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > maxSmallFile {
+		return fmt.Errorf("larger than %d MB", maxSmallFile/diskspace.MiB)
+	}
+	hdr := &tar.Header{Name: archive, Mode: int64(mode.Perm()), Size: int64(len(b)), ModTime: time.Now(), Typeflag: tar.TypeReg}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	if _, err := tw.Write(b); err != nil {
+		return err
+	}
+	sum := sha256.Sum256(b)
+	m.Files = append(m.Files, File{Name: archive, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(b)), Mode: uint32(mode.Perm())})
+	return nil
+}
+
+// checkRoom refuses a backup that would not fit: the archive goes to one
+// of dirs, the database's copy is made in the other first.
+func checkRoom(ts []target, dirs ...string) error {
+	need := uint64(backupHeadroom)
+	for _, t := range ts {
+		if fi, err := os.Stat(t.path); err == nil {
+			need += uint64(fi.Size()) //nolint:gosec // G115: a file size
+		}
+	}
+	for _, d := range dirs {
+		if free, _, err := diskspace.Free(d); err == nil && free < need {
+			return fmt.Errorf("backup: not enough free space in %s (%d MB free, about %d MB needed)", d, free/diskspace.MiB, need/diskspace.MiB+1)
+		}
+	}
+	return nil
+}
+
 // Backup writes one .tar.gz archive of the state described by cfg to
 // out. It refuses to overwrite an existing file, checks free space
 // first, and writes via a temp file in the destination directory,
@@ -211,17 +259,11 @@ func Backup(cfg *config.Config, cfgPath, out, appVersion string) error {
 		return fmt.Errorf("backup: %s already exists: refusing to overwrite", out)
 	}
 	ts := targets(cfg, cfgPath)
-	var est int64
-	for _, t := range ts {
-		if fi, err := os.Stat(t.path); err == nil {
-			est += fi.Size()
-		}
-	}
-	if free, _, err := diskspace.Free(filepath.Dir(out)); err == nil && free < uint64(est)+backupHeadroom {
-		return fmt.Errorf("backup: not enough free space in %s (%d bytes free, need about %d)", filepath.Dir(out), free, est+backupHeadroom)
-	}
 	dir := filepath.Dir(out)
 	if err := os.MkdirAll(dir, stateDirMode); err != nil {
+		return err
+	}
+	if err := checkRoom(ts, dir, filepath.Dir(cfg.Store.Path)); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(dir, ".backup-*.tmp")
@@ -245,9 +287,7 @@ func Backup(cfg *config.Config, cfgPath, out, appVersion string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	// Hard link into place: fails if out appeared in the meantime, so
-	// an existing file is never overwritten.
-	if err := os.Link(tmpName, out); err != nil {
+	if err := place(tmpName, out); err != nil {
 		return fmt.Errorf("backup: %s: %w", out, err)
 	}
 	if err := syncDir(dir); err != nil {
@@ -256,6 +296,20 @@ func Backup(cfg *config.Config, cfgPath, out, appVersion string) error {
 	fmt.Println(secretNote)
 	fmt.Printf("backup: wrote %s\n", out)
 	return nil
+}
+
+// place gives the finished archive its name without overwriting a file
+// that appeared meanwhile: a hard link fails then. A USB stick's FAT has
+// no links; there the name is checked once more and the file renamed.
+func place(tmpName, out string) error {
+	err := os.Link(tmpName, out)
+	if err == nil || errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if _, serr := os.Lstat(out); serr == nil {
+		return os.ErrExist
+	}
+	return os.Rename(tmpName, out)
 }
 
 func syncDir(dir string) error {
@@ -291,7 +345,7 @@ func writeArchive(w io.Writer, ts []target, appVersion string) error {
 		if err != nil {
 			return err
 		}
-		if err := addEntry(tw, &m, t.path, t.archive, info.Mode()); err != nil {
+		if err := addSmall(tw, &m, t.path, t.archive, info.Mode()); err != nil {
 			return fmt.Errorf("backup: %s: %w", t.archive, err)
 		}
 	}
