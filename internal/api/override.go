@@ -366,7 +366,9 @@ func (s *Server) pushTable(ctx context.Context, tk Token, req scheduleRequest, s
 		return commandResponse{status: http.StatusServiceUnavailable, body: offlineProblem("no active inverter flow")}, false
 	}
 	done := make(chan workerOut, 1)
-	go s.commandWorker(ctx, tk, gateway.Command{Kind: gateway.KindSchedule, Params: params}, summary, done)
+	s.workers.Go(func() {
+		s.commandWorker(ctx, tk, gateway.Command{Kind: gateway.KindSchedule, Params: params}, summary, done)
+	})
 	out := <-done // the worker is bounded by commandTimeout
 	unsure := out.submitErr == nil && (out.queued || out.waitErr != nil)
 	return s.commandOutcome(out, tk, summary, readBack), unsure

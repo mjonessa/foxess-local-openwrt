@@ -430,6 +430,14 @@ func (s *Service) flowFrame(connID string, now time.Time) {
 	}
 }
 
+// ActiveConn returns the active session's connection ID ("" when the
+// inverter is not connected).
+func (s *Service) ActiveConn() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active
+}
+
 // dropFlow forgets a closed flow. When it was the active one, the
 // newest inverter session still open becomes active (DEF-011: a stray
 // connection must not leave the poller without its session).

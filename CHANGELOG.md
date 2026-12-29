@@ -34,6 +34,12 @@ version; anything else bumps the patch version.
 
 ### Fixed
 
+- Stopping the service now ends its background work and running
+  commands before the database closes: a stop at the wrong moment could
+  crash instead.
+- The service restarts by itself when its web server stops or when it is
+  stuck. Before, it could stay up without answering. The second needs
+  one installer re-run, for the updated service file.
 - Memory no longer grows with every closed connection and every failed
   poll. Failed commands stay listed, the newest 256 of them. The
   service is also limited to 60% of the machine's memory.

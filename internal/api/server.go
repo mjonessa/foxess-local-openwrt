@@ -181,7 +181,9 @@ type Server struct {
 	// not offered. noticeSent is each token's sends in the last hour.
 	notices NoticeSender
 	// clockEst is the inverter clock's sub-second estimate (nil: none)
-	clockEst   ClockEstimator
+	clockEst ClockEstimator
+	// workers are the command workers still running (WaitCommands)
+	workers    sync.WaitGroup
 	noticeMu   sync.Mutex
 	noticeSent map[string][]time.Time
 }

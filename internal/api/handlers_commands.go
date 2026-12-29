@@ -167,7 +167,8 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 // the client went away (the worker still completes the audit).
 func (s *Server) runCommand(r *http.Request, tk Token, cmd gateway.Command, summary string, readBack any) commandResponse {
 	done := make(chan workerOut, 1)
-	go s.commandWorker(r.Context(), tk, cmd, summary, done)
+	ctx := r.Context()
+	s.workers.Go(func() { s.commandWorker(ctx, tk, cmd, summary, done) })
 	select {
 	case out := <-done:
 		return s.commandOutcome(out, tk, summary, readBack)
@@ -238,6 +239,11 @@ type workerOut struct {
 	res       gateway.Result
 	waitErr   error
 }
+
+// WaitCommands waits for the commands still running: a worker outlives
+// its request, and its last act is the audit row. The host calls it
+// after the HTTP server has stopped, before it closes the store.
+func (s *Server) WaitCommands() { s.workers.Wait() }
 
 // commandWorker runs the submit → read-back → audit sequence for one
 // command. The context is detached from the request (the client going
