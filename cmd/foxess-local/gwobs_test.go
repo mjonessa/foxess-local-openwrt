@@ -39,6 +39,12 @@ func TestGwObsReadsPublishNothing(t *testing.T) {
 	if n := busLen(h.bus); n != 1 {
 		t.Fatalf("a failed probe published %d events, want 1 alert", n)
 	}
+	// nor does a schedule write refused because the schedule had changed
+	// (D-039): its sender is told, and nothing is wrong
+	h.gwObs(gateway.Result{ID: "s1", Kind: gateway.KindSchedule, Status: gateway.StatusFailed, Conflict: true, Detail: "changed"})
+	if n := busLen(h.bus); n != 0 {
+		t.Fatalf("a refused stale write published %d events, want 0", n)
+	}
 }
 
 // TestGwObsClockWriteResetsEstimate (owner, 2026-12-04): a clock write

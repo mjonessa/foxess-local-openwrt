@@ -90,6 +90,65 @@ power. foxess-local places and clears the window:
 `TestScheduleOverrideRefusals`, `TestRunOverridesExpiry` (synctest);
 `cmd/foxess-local::TestScheduleOverrideNotices`.
 
+### D-039: A schedule write can name the table it was made from
+**Context** (owner, 2026-12-30): `PUT /schedule` replaces the whole
+8-group table, and its clients read, edit and write back: the web UI,
+Home Assistant, an MCP assistant, scripts. Two of them at once, or one
+and the FoxESS app, and the last write undid the other's change without
+a word. The worst case needed only one client: a Schedule page loaded
+while an override ran (D-029) still had its window, and saving it after
+the override ended put a force discharge back that runs every day. The
+override itself did the same, from the other side: it writes the whole
+table as last polled, up to 5 minutes old.
+**Decision**:
+- **A revision of the content.** The schedule in `GET /state`, the
+  `config` events and the write's answer carries `revision`: a hash of
+  the registers a client sees (48000 r0; each group's row but the
+  reserved word and the undocumented +9; its import / export limit and
+  from-PV word). It survives a restart, and a table changed back is the
+  same table again. A group's parameter block is covered where it is
+  known (the inverter may refuse groups 6–8's), and the revision says
+  which. There is none until the table has been read whole.
+- **In the body, not `If-Match`.** `/state` is not the schedule's own
+  resource, and an MCP tool sends no headers: a client that sends back
+  what it read is protected without doing anything for it.
+- **The gateway compares** (C-003), with its own read just before the
+  write (`Command.Expect`), not the API with the last poll: a change at
+  the inverter's panel is seen too. Another table: `409
+  schedule_changed`, nothing written, nothing on the write budget, no
+  alert. The registers just read go to the store, so the client's next
+  `GET /state` has the change. A write whose values the inverter already
+  holds succeeds whatever the revision: a retry after a lost answer
+  undoes nothing.
+- **Optional.** Without a `revision` the write replaces whatever is
+  there, as before: existing clients keep working. One that is not a
+  revision is refused, never ignored.
+- **The override** always writes over the table it was planned on. After
+  a conflict it is planned once more, on the table just read; a second
+  one is the caller's `409`. An end that finds its group taken by
+  someone else leaves it.
+- **The web UI** sends the revision its form was filled from. A refused
+  save keeps the edits on the page; Reset shows the current schedule.
+- **Left**: a cloud write relayed in `full` mode between the gateway's
+  read and its write (under a second or two) is not seen; the inverter
+  has no compare-and-write.
+**Rejected**:
+- requiring it: it breaks every existing client for a race most never
+  meet;
+- merging the two edits: windows may not cross and their order decides
+  which one runs, so a merge can mean what neither client asked for;
+- the same for work mode, meter compensation, limits, forward mode and
+  `PUT /settings`: each write sets only the values it names, and the
+  last one is what its sender wants, whatever was there.
+**Traces**: `internal/gateway::TestScheduleRevision`,
+`TestScheduleExpectHolds`, `TestScheduleExpectStale`,
+`TestScheduleExpectAlreadyHeld`, `TestScheduleExpectStaleMode`,
+`TestExpectValidated`; `internal/api::TestScheduleRevisionTwoClients`,
+`TestScheduleRevisionChains`, `TestScheduleRevisionSeesTheInverter`,
+`TestScheduleWithoutRevision`, `TestScheduleSaveAfterOverrideEnds`,
+`TestOverrideKeepsConcurrentChange`, `TestOverrideEndLeavesATakenGroup`;
+`cmd/foxess-local::TestGwObsReadsPublishNothing`.
+
 ### D-030: Notices from automations, and a kept list of every notice
 **Context** (owner, 2026-11-21): a sidecar should tell the owner what it
 did (a discharge started, ended, or was refused) through the same

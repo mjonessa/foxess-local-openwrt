@@ -162,7 +162,7 @@ export async function renderSchedule() {
   ${pageHead(tr("Schedule"), esc(def
     ? tr("Daily time windows, and the default mode that runs outside them.")
     : tr("Daily time windows. Outside them the inverter follows its work mode.")))}
-  <form id="schedule-form" data-cmd="schedule" hx-put="${API}/schedule" hx-encoding="json" hx-swap="none">
+  <form id="schedule-form" data-cmd="schedule" data-revision="${esc(sch?.revision ?? "")}" hx-put="${API}/schedule" hx-encoding="json" hx-swap="none">
     <article class="panel">
       <label class="row"><input id="sched-enabled" name="enabled" type="checkbox" switch ${sch?.enabled ? "checked" : ""}> <strong>${esc(tr("Scheduler"))}</strong> <span class="muted small">${esc(sch?.enabled ? tr("on") : tr("off — the schedule below is ignored"))}</span></label>
       ${schedTimeline(groups, sch?.enabled)}

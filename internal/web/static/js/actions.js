@@ -101,7 +101,13 @@ export function scheduleBody(f) {
       ...(pv != null ? { pv } : {}),
     });
   }
-  return { enabled: f.querySelector('[name="enabled"]')?.checked ?? false, groups };
+  return {
+    enabled: f.querySelector('[name="enabled"]')?.checked ?? false,
+    groups,
+    // the table this form was filled from: the save is refused when the
+    // inverter's is another one by now (absent: not fully read yet)
+    ...(f.dataset.revision ? { revision: f.dataset.revision } : {}),
+  };
 }
 
 // ---------- delegated interactions ----------

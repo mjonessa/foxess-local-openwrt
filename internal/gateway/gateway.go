@@ -79,6 +79,10 @@ type Command struct {
 	Kind   CommandKind
 	Params map[Param]int // the kind's parameters (params.go)
 	Origin string
+	// Expect (KindSchedule; "" = none) is the ScheduleRevision of the
+	// table the command was made from: when the inverter's table is
+	// another one by now, nothing is written (Result.Conflict).
+	Expect string
 }
 
 // RegisterValue is one Modbus register read (address, value).
@@ -539,6 +543,9 @@ func validateScheduleExtras(c Command) error {
 // unknown kind / unknown param / out-of-range are all errors at Submit,
 // never on the wire.
 func validate(c Command) error {
+	if err := validateExpect(c); err != nil {
+		return err
+	}
 	check := func(allowed map[Param]bool, f func(Command) error) error {
 		for k := range c.Params {
 			if !allowed[k] {

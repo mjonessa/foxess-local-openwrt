@@ -474,6 +474,7 @@
   "confirmed": "已确认",
   "confirmed:": "已确认：",
   "conflict — the state no longer matches; the list was refreshed": "冲突 —— 状态已不一致；列表已刷新",
+  "the schedule was changed somewhere else in the meantime — nothing was saved; Reset shows it as it is now": "计划在此期间已在别处被更改 —— 未保存任何内容；点击“重置”可显示当前计划",
   "connecting…": "正在连接…",
   "controls": "控制项",
   "copy": "复制",

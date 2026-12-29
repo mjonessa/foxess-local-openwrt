@@ -147,6 +147,9 @@ func (h *handle) gwObs(res gateway.Result) {
 			h.publishConfig([]string{sec})
 		}
 	case gateway.StatusFailed, gateway.StatusExpired:
+		if res.Conflict {
+			return // a stale edit, refused before any write: its sender is told
+		}
 		if res.Kind != gateway.KindRead {
 			// the write may have been sent (it counts): push the budget
 			h.publishConfig([]string{api.SectionWriteBudget})

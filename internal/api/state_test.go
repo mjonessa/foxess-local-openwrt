@@ -307,8 +307,9 @@ type limitsBody struct {
 }
 
 type scheduleBody struct {
-	Enabled bool            `json:"enabled"`
-	Groups  []scheduleGroup `json:"groups"`
+	Enabled  bool            `json:"enabled"`
+	Groups   []scheduleGroup `json:"groups"`
+	Revision string          `json:"revision,omitempty"`
 }
 
 type scheduleGroup struct {

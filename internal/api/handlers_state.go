@@ -420,8 +420,9 @@ func (s *Server) buildState(st store.State) (State, error) {
 	body.MeterCompW = cfg.comp
 	body.Limits = cfg.limits()
 	body.EpsMode = cfg.epsMode
-	body.Schedule = scheduleOf(st.Schedule, cfg.schedOn)
-	s.groupParams(body.Schedule.Groups)
+	if body.Schedule, err = s.fullSchedule(cfg.schedOn); err != nil {
+		return State{}, err
+	}
 	body.ActiveMode = s.activeModeNow(body.Schedule, body.WorkMode)
 	body.ScheduleOverride = s.currentOverride()
 
@@ -446,6 +447,20 @@ func (s *Server) buildState(st store.State) (State, error) {
 		body.Online = s.clock().Sub(st.TeleTS) <= OnlineWindow
 	}
 	return body, nil
+}
+
+// fullSchedule is the state's schedule: the stored table (eight empty
+// groups before its first read) with each group's limits.
+func (s *Server) fullSchedule(enabled bool) (Schedule, error) {
+	sched, _, err := s.storedSchedule()
+	if err != nil {
+		return Schedule{}, err
+	}
+	if sched.Groups == nil {
+		sched = scheduleOf(nil, enabled)
+	}
+	s.groupParams(sched.Groups)
+	return sched, nil
 }
 
 // StateFor builds the /state snapshot from the live store + forward

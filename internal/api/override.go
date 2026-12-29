@@ -233,9 +233,17 @@ func (s *Server) currentOverride() *ScheduleOverride {
 // OverrideHeld reports whether a schedule override is active.
 func (s *Server) OverrideHeld() bool { return s.currentOverride() != nil }
 
-// storedSchedule is the table as the store knows it, and when it was
-// read or written (zero: not known).
+// storedSchedule is the table as the store knows it, with its revision,
+// and when it was read or written (zero: not known).
+//
+// The revision is taken before the table: a change recorded in between
+// then pairs the newer table with the older revision, and a write with
+// it is refused. The other way round, the write would undo the change.
 func (s *Server) storedSchedule() (Schedule, time.Time, error) {
+	rev := gateway.ScheduleRevision(func(addr int) (uint16, bool) {
+		v, _, ok, err := s.st.RegisterRead(addr)
+		return uint16(v), ok && err == nil //nolint:gosec // G115: a 16-bit register value.
+	})
 	st, err := s.st.QueryState()
 	if err != nil {
 		return Schedule{}, time.Time{}, err
@@ -244,7 +252,9 @@ func (s *Server) storedSchedule() (Schedule, time.Time, error) {
 		return Schedule{}, time.Time{}, nil
 	}
 	cfg := s.scanConfigRegs(st.SchedTS)
-	return scheduleOf(st.Schedule, cfg.schedOn), st.SchedTS, nil
+	sched := scheduleOf(st.Schedule, cfg.schedOn)
+	sched.Revision = rev
+	return sched, st.SchedTS, nil
 }
 
 // ownsGroup reports whether the table still shows the override's group
@@ -259,9 +269,13 @@ func (o *schedOverride) ownsGroup(sched Schedule, asOf time.Time) bool {
 	return g.Enabled && g.Start == o.Start && g.WorkMode == o.Mode
 }
 
-// tableRequest is a table as a PUT /schedule body.
+// tableRequest is a table as a PUT /schedule body, to be written only
+// over that table (while its revision is known).
 func tableRequest(sched Schedule) scheduleRequest {
 	req := scheduleRequest{Enabled: sched.Enabled, Groups: make([]scheduleGroupReq, len(sched.Groups))}
+	if sched.Revision != "" {
+		req.Revision = &sched.Revision
+	}
 	for i, g := range sched.Groups {
 		req.Groups[i] = scheduleGroupReq{
 			Index: g.Index, Enabled: g.Enabled, Start: g.Start, End: g.End, WorkMode: g.WorkMode,
@@ -300,7 +314,7 @@ func (s *Server) pushTable(ctx context.Context, tk Token, req scheduleRequest, s
 	}
 	done := make(chan workerOut, 1)
 	s.workers.Go(func() {
-		s.commandWorker(ctx, tk, gateway.Command{Kind: gateway.KindSchedule, Params: params}, summary, done)
+		s.commandWorker(ctx, tk, gateway.Command{Kind: gateway.KindSchedule, Params: params, Expect: req.expect()}, summary, done)
 	})
 	out := <-done // the worker is bounded by commandTimeout
 	unsure := out.submitErr == nil && (out.queued || out.waitErr != nil)
@@ -361,19 +375,11 @@ func (s *Server) handleOverridePut(w http.ResponseWriter, r *http.Request, tk To
 		})
 		return
 	}
-	sched, asOf, err := s.storedSchedule()
-	if err != nil {
-		s.internal(w, err)
-		return
+	next, resp := s.applyOverride(r.Context(), tk, cur, req, wall, now)
+	if resp.conflict {
+		// the table had changed since the last poll; the store has it now
+		next, resp = s.applyOverride(r.Context(), tk, cur, req, wall, now)
 	}
-	if asOf.IsZero() {
-		writeProblem(w, http.StatusServiceUnavailable, problem{
-			Title: "Schedule unknown", Code: "schedule_unknown",
-			Detail: "the inverter's schedule has not been read yet; retry once the settings are read",
-		})
-		return
-	}
-	next, resp := s.applyOverride(r.Context(), tk, cur, req, sched, asOf, wall, now)
 	if resp.status != http.StatusOK {
 		s.writeCommand(w, resp)
 		return
@@ -382,11 +388,20 @@ func (s *Server) handleOverridePut(w http.ResponseWriter, r *http.Request, tk To
 	writeJSON(w, http.StatusOK, next.view().forCaller(tk))
 }
 
-// applyOverride plans and writes the caller's override (the lock is
-// held). It returns the stored override on success.
-func (s *Server) applyOverride(ctx context.Context, tk Token, cur *schedOverride, req overrideRequest,
-	sched Schedule, asOf, wall, now time.Time,
-) (*schedOverride, commandResponse) {
+// applyOverride plans the caller's override on the table as the store
+// knows it and writes it (the lock is held). It returns the stored
+// override on success; a conflict when the inverter's table is another.
+func (s *Server) applyOverride(ctx context.Context, tk Token, cur *schedOverride, req overrideRequest, wall, now time.Time) (*schedOverride, commandResponse) {
+	sched, asOf, err := s.storedSchedule()
+	if err != nil {
+		return nil, scheduleUnreadable(err)
+	}
+	if asOf.IsZero() {
+		return nil, commandResponse{status: http.StatusServiceUnavailable, body: problem{
+			Title: "Schedule unknown", Code: "schedule_unknown",
+			Detail: "the inverter's schedule has not been read yet; retry once the settings are read",
+		}}
+	}
 	nowMin := schedule.MinuteOfDay(wall)
 	lo, own := windowStart(cur, sched, asOf, wall)
 	hi := schedule.AskedEnd(wall, req.Until.Sub(now))
@@ -550,20 +565,13 @@ func (s *Server) handleOverrideDelete(w http.ResponseWriter, r *http.Request, tk
 // it as written) and forgets the override (the lock is held). A failed
 // write keeps it: the expiry loop tries again.
 func (s *Server) endOverride(ctx context.Context, tk Token, cur *schedOverride, why string) commandResponse {
-	sched, asOf, err := s.storedSchedule()
-	if err != nil {
-		return commandResponse{status: http.StatusInternalServerError, body: problem{Title: titleInternal, Code: codeInternal, Detail: "the schedule could not be read"}}
+	resp := s.clearOverride(ctx, tk, cur, why)
+	if resp.conflict {
+		// the table had changed since the last poll; the store has it now
+		resp = s.clearOverride(ctx, tk, cur, why)
 	}
-	owns := cur.ownsGroup(sched, asOf)
-	if owns && !asOf.IsZero() {
-		table := tableRequest(sched)
-		table.Groups[cur.Group-1] = clearedGroup(cur.Group)
-		summary := fmt.Sprintf("override %s %s–%s in group %d cleared (%s)", cur.Mode, cur.Start, cur.End, cur.Group, why)
-		if resp, _ := s.pushTable(ctx, tk, table, summary); resp.status != http.StatusOK {
-			return resp // kept: the expiry loop tries again
-		}
-	} else if !owns {
-		slog.Info("override: its group was changed by someone else; left as it is", "group", cur.Group)
+	if resp.status != http.StatusOK {
+		return resp // kept: the expiry loop tries again
 	}
 	if err := s.saveOverride(nil); err != nil {
 		return commandResponse{status: http.StatusInternalServerError, body: problem{Title: titleInternal, Code: codeInternal, Detail: "the override could not be forgotten"}}
@@ -571,6 +579,34 @@ func (s *Server) endOverride(ctx context.Context, tk Token, cur *schedOverride, 
 	s.bus.PublishSystem(SystemEvent{Type: SystemScheduleOverrideEnded, Detail: fmt.Sprintf(
 		"%s's %s (%s–%s) ended: %s", cur.Holder, cur.Mode, cur.Start, cur.End, why)})
 	return commandResponse{status: http.StatusOK}
+}
+
+// clearOverride clears the override's group on the table as the store
+// knows it, unless someone else has taken the group; a conflict when the
+// inverter's table is another.
+func (s *Server) clearOverride(ctx context.Context, tk Token, cur *schedOverride, why string) commandResponse {
+	sched, asOf, err := s.storedSchedule()
+	if err != nil {
+		return scheduleUnreadable(err)
+	}
+	if !cur.ownsGroup(sched, asOf) {
+		slog.Info("override: its group was changed by someone else; left as it is", "group", cur.Group)
+		return commandResponse{status: http.StatusOK}
+	}
+	if asOf.IsZero() {
+		return commandResponse{status: http.StatusOK}
+	}
+	table := tableRequest(sched)
+	table.Groups[cur.Group-1] = clearedGroup(cur.Group)
+	summary := fmt.Sprintf("override %s %s–%s in group %d cleared (%s)", cur.Mode, cur.Start, cur.End, cur.Group, why)
+	resp, _ := s.pushTable(ctx, tk, table, summary)
+	return resp
+}
+
+// scheduleUnreadable is the 500 for a store that cannot be read.
+func scheduleUnreadable(err error) commandResponse {
+	slog.Error("override: the schedule could not be read", "err", err)
+	return commandResponse{status: http.StatusInternalServerError, body: problem{Title: titleInternal, Code: codeInternal, Detail: "the schedule could not be read"}}
 }
 
 // wakeChan is the expiry loop's wake channel, made on first use.

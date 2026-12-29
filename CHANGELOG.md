@@ -28,6 +28,11 @@ version; anything else bumps the patch version.
   everything or nothing. INSTALL.md shows a daily timer.
 - `[retention] audit_days` (default 365): activity log entries older
   than this are deleted. 0 keeps them for ever, as before.
+- Saving the schedule no longer undoes a change made elsewhere in the
+  meantime: the web UI's save is refused and says so, with your edits
+  still on the page. API and MCP clients get the same by sending back
+  the schedule's new `revision` (`409 schedule_changed`); without it,
+  `PUT /schedule` works as before.
 
 ### Changed
 
@@ -66,6 +71,9 @@ version; anything else bumps the patch version.
   correction and how many in a row it was, and the limit of one
   correction an hour started again. If the last correction cannot be
   read back, corrections wait and the check warns.
+- Starting or ending a schedule override no longer undoes a schedule
+  change made in the FoxESS app or on the inverter in the last few
+  minutes.
 - A full or failing disk no longer loses what was waiting to be written.
   Records wait in memory (up to 10,000) and are written once there is
   room, and old raw data is discarded at once instead of within the

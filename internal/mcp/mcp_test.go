@@ -109,7 +109,7 @@ func assertSchedSchema(t *testing.T, sched []byte) {
 	// the writable fields are in: the window limits and the
 	// after-cutoff / from-PV pointers (PUT /schedule sets them on a
 	// force window; the API refuses them elsewhere)
-	for _, want := range []string{`"after_cutoff"`, `"pv"`, `"import_limit_w"`, `"export_limit_w"`} {
+	for _, want := range []string{`"after_cutoff"`, `"pv"`, `"import_limit_w"`, `"export_limit_w"`, `"revision"`} {
 		if !bytes.Contains(sched, []byte(want)) {
 			t.Errorf("set_schedule schema lacks %s: %s", want, sched)
 		}

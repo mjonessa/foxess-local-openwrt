@@ -208,7 +208,7 @@ type (
 // (profile §5: 48000×10, 48010×80, the eleven mirror ×80 blocks, then
 // the parameter block of each group whose import/export limit or
 // from-PV power is
-// set — the
+// set, or that the expected revision covers — the
 // 53400/53100/41007 blocks the cloud also reads are never
 // schedule-written, so they are not read here).
 func scheduleReads(c Command) []readReq {
@@ -220,7 +220,7 @@ func scheduleReads(c Command) []readReq {
 		_, hasExport := c.Params[SlotParam(k+1, SlotExportLimit)]
 		_, hasImport := c.Params[SlotParam(k+1, SlotImportLimit)]
 		_, hasPV := c.Params[SlotParam(k+1, SlotPVCharge)]
-		if hasExport || hasImport || hasPV {
+		if hasExport || hasImport || hasPV || c.expects(k) {
 			out = append(out, readReq{groupParamAddr(k), groupParamRegs})
 		}
 	}

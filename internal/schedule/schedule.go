@@ -53,6 +53,10 @@ type Group struct {
 type Schedule struct {
 	Enabled bool    `json:"enabled"`
 	Groups  []Group `json:"groups"`
+	// Revision names this content of the table (gateway.ScheduleRevision;
+	// absent until all of it was read). A write that carries it is
+	// refused once the inverter's table is another one (D-039).
+	Revision string `json:"revision,omitempty"`
 }
 
 // Discharges reports whether a schedule work mode is a force

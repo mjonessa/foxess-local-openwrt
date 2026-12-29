@@ -466,6 +466,7 @@ export const CODE_TEXT = {
   not_found: () => tr("not found"),
   invalid_value: (p) => (p.errors?.length ? p.errors.map((er) => er.field + ": " + er.message).join(" · ") : tr("invalid value")),
   schedule_overlap: () => tr("partially overlapping enabled windows (containment and adjacency are legal)"),
+  schedule_changed: () => tr("the schedule was changed somewhere else in the meantime — nothing was saved; Reset shows it as it is now"),
   command_in_flight: () => tr("a command is already in flight — wait for it to complete"),
   conflict: () => tr("conflict — the state no longer matches; the list was refreshed"),
   inverter_offline: () => tr("the inverter is offline — the command was not sent"),
@@ -524,7 +525,8 @@ document.body.addEventListener("htmx:response:error", (e) => {
     S.roleLocked.set(cmd, p.required_role);
     applyRoleLocks(byId("view"));
   }
-  const warn = p.code === "command_in_flight" || p.code === "inverter_offline";
+  if (p.code === "schedule_changed") refreshState(); // what Reset then shows
+  const warn = p.code === "command_in_flight" || p.code === "inverter_offline" || p.code === "schedule_changed";
   toast(`${p.code}: ${CODE_TEXT[p.code] ? CODE_TEXT[p.code](p) : p.title}`, warn ? "warn" : "error");
 });
 
@@ -988,7 +990,7 @@ async function refreshState() {
   if (!resp.ok) return;
   S.state = await resp.json();
   hooks.paintDeviceBanner();
-  hooks.render();
+  if (!editing()) hooks.render();
 }
 
 // ---------- online / forward state (header) ----------

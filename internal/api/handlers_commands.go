@@ -26,6 +26,7 @@ type commandResponse struct {
 	body       any
 	retryAfter time.Duration // > 0: a Retry-After header (write_budget)
 	err        error         // the gateway refusal, if Submit failed
+	conflict   bool          // refused: the schedule had changed (schedule_changed)
 }
 
 // commandAuditDetail is the /audit row for one operator command (the
@@ -128,7 +129,8 @@ func (s *Server) handleLimits(w http.ResponseWriter, r *http.Request, tk Token) 
 
 // handleSchedule is PUT /schedule (spec setSchedule): the 8-group
 // table, validated at the API level (window + containment overlap)
-// before the gateway push.
+// before the gateway push. With a revision, the gateway writes only over
+// that table (D-039).
 func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token) {
 	var req scheduleRequest
 	if err := readBody(r, &req); err != nil {
@@ -136,6 +138,9 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 		return
 	}
 	params, readBack, p := validateSchedule(req)
+	if p == nil {
+		p = checkRevision(req)
+	}
 	if p == nil {
 		p = s.checkHeldModes(req)
 	}
@@ -157,8 +162,18 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 	resp := s.runCommand(r, tk, gateway.Command{
 		Kind:   gateway.KindSchedule,
 		Params: params,
-	}, summary, readBack)
+		Expect: req.expect(),
+	}, summary, withRevision(readBack))
 	s.writeCommand(w, resp)
+}
+
+// withRevision is a schedule's read-back with the revision it was
+// written as (none for a write that expected none).
+func withRevision(sched Schedule) func(gateway.Result) any {
+	return func(res gateway.Result) any {
+		sched.Revision = res.Revision
+		return sched
+	}
 }
 
 // runCommand executes one synchronous write (C-003: the gateway is the
@@ -201,28 +216,7 @@ func (s *Server) commandOutcome(out workerOut, tk Token, summary string, readBac
 		}
 		return commandResponse{status: http.StatusOK, body: readBack}
 	case out.waitErr == nil && (out.res.Status == gateway.StatusFailed || out.res.Status == gateway.StatusExpired):
-		// The device read back a contradiction (failed) or the
-		// gateway's TTL elapsed (expired): the command is confirmed
-		// not applied — report the real detail, not a timeout.
-		detail := out.res.Detail
-		if detail == "" {
-			detail = "the command expired before the device read back"
-		}
-		p := problem{
-			Title:   "Command failed",
-			Code:    "command_failed",
-			Applied: confirmedNo,
-			Detail:  detail,
-		}
-		if rf := out.res.Refused; rf != nil {
-			// the inverter refused a write: its exception code; a paced
-			// write phase may have landed earlier frames
-			p.InverterException = &rf.Code
-			if rf.Applied > 0 {
-				p.Applied = confirmedPartial
-			}
-		}
-		return commandResponse{status: http.StatusBadGateway, body: p}
+		return failedResponse(out.res)
 	default:
 		return commandResponse{status: http.StatusGatewayTimeout, body: problem{
 			Title:   "Command failed",
@@ -231,6 +225,40 @@ func (s *Server) commandOutcome(out workerOut, tk Token, summary string, readBac
 			Detail:  "no device read-back within the timeout",
 		}}
 	}
+}
+
+// failedResponse is the answer for a command that ended without being
+// applied: its schedule had changed (Command.Expect), the device read
+// back a contradiction (failed) or the gateway's TTL elapsed (expired).
+// It reports the real detail, not a timeout.
+func failedResponse(res gateway.Result) commandResponse {
+	if res.Conflict {
+		return commandResponse{status: http.StatusConflict, conflict: true, body: problem{
+			Title:   "Schedule changed",
+			Code:    "schedule_changed",
+			Applied: confirmedNo,
+			Detail:  res.Detail,
+		}}
+	}
+	detail := res.Detail
+	if detail == "" {
+		detail = "the command expired before the device read back"
+	}
+	p := problem{
+		Title:   "Command failed",
+		Code:    "command_failed",
+		Applied: confirmedNo,
+		Detail:  detail,
+	}
+	if rf := res.Refused; rf != nil {
+		// the inverter refused a write: its exception code; a paced
+		// write phase may have landed earlier frames
+		p.InverterException = &rf.Code
+		if rf.Applied > 0 {
+			p.Applied = confirmedPartial
+		}
+	}
+	return commandResponse{status: http.StatusBadGateway, body: p}
 }
 
 // workerOut is one terminal outcome of the command worker.
@@ -281,8 +309,26 @@ func (s *Server) commandWorker(ctx context.Context, tk Token, cmd gateway.Comman
 	if out.waitErr == nil {
 		confirmed = confirmedOf(out.res)
 	}
+	if out.res.Conflict {
+		s.recordRead(out.res.Registers)
+	}
 	s.auditCommand(tk, auditSummary(summary, out.res), confirmed)
 	done <- out
+}
+
+// recordRead keeps registers the gateway read in the store, as a
+// settings poll would: after a conflict, the next GET /state has the
+// table that caused it instead of the one last polled.
+func (s *Server) recordRead(regs []gateway.RegisterValue) {
+	now := s.clock()
+	for len(regs) > 0 {
+		vals := []uint16{regs[0].Value}
+		for len(vals) < len(regs) && int(regs[len(vals)].Addr) == int(regs[0].Addr)+len(vals) {
+			vals = append(vals, regs[len(vals)].Value)
+		}
+		s.st.RecordRegisters(now, int(regs[0].Addr), vals)
+		regs = regs[len(vals):]
+	}
 }
 
 // simToken is the simulator's client in the audit log: it holds the
@@ -475,6 +521,26 @@ func limitsSummary(body limitsRequest) string {
 type scheduleRequest struct {
 	Enabled bool               `json:"enabled"`
 	Groups  []scheduleGroupReq `json:"groups"`
+	// Revision is the table's this one was made from (GET /state's
+	// schedule.revision). Absent: replace whatever the inverter holds.
+	Revision *string `json:"revision"`
+}
+
+// expect is the request's revision for the gateway ("": none).
+func (r scheduleRequest) expect() string {
+	if r.Revision == nil {
+		return ""
+	}
+	return *r.Revision
+}
+
+// checkRevision refuses a revision that is not one: a client that sends
+// one means its write to be guarded.
+func checkRevision(req scheduleRequest) *problem {
+	if req.Revision == nil || gateway.ValidRevision(*req.Revision) {
+		return nil
+	}
+	return badFieldPtr("revision", "not a revision: send schedule.revision from GET /state, or leave it out to replace whatever the inverter holds")
 }
 
 // scheduleGroupReq is one spec ScheduleGroup (the request form).

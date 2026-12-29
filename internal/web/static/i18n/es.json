@@ -474,6 +474,7 @@
   "confirmed": "confirmado",
   "confirmed:": "confirmado:",
   "conflict — the state no longer matches; the list was refreshed": "conflicto — el estado ya no coincide; la lista se ha actualizado",
+  "the schedule was changed somewhere else in the meantime — nothing was saved; Reset shows it as it is now": "la programación se ha modificado en otro lugar mientras tanto — no se ha guardado nada; «Restablecer» muestra el estado actual",
   "connecting…": "conectando…",
   "controls": "controles",
   "copy": "copiar",

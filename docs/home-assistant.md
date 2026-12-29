@@ -180,7 +180,11 @@ data:
 
 The schedule (`PUT /api/v1/schedule`) takes the whole 8-group table;
 read the current one from `/state`'s `schedule`, change it, and send it
-back. The spec documents every field.
+back. Keep its `revision` in what you send: if the schedule was changed
+elsewhere in between (the web UI, another automation, the FoxESS app),
+the answer is `409 schedule_changed` and nothing is written, instead of
+undoing that change. Read it again and redo yours. Without `revision`
+the last writer wins. The spec documents every field.
 
 ## 4. Notifications into Home Assistant
 

@@ -21,8 +21,15 @@ type Result struct {
 	Origin string // the submitter (OriginPoll for the live-value poller)
 	Status Status // StatusAcked, StatusFailed, or StatusExpired
 	Detail string // set when failed
-	// Registers holds a read's values (KindRead, acked), in address order.
+	// Registers holds a read's values (KindRead, acked), in address
+	// order; on a Conflict, the schedule registers as just read.
 	Registers []RegisterValue
+	// Conflict: failed because the inverter's table is no longer the one
+	// the command expected (Command.Expect); nothing was written.
+	Conflict bool
+	// Revision is the table's revision after an acked command that had
+	// an Expect: the next edit's.
+	Revision string
 	// Unchanged: acked without writing — the inverter already held the
 	// values (WithSkipUnchanged).
 	Unchanged bool
@@ -131,7 +138,13 @@ func terminal(s Status) bool {
 
 // result lifts the terminal outcome for Wait.
 func (rt *rtCommand) result() Result {
-	res := Result{ID: rt.id, Kind: rt.cmd.Kind, Origin: rt.cmd.Origin, Status: rt.status, Detail: rt.detail, Unchanged: rt.unchanged, Refused: rt.refused}
+	res := Result{ID: rt.id, Kind: rt.cmd.Kind, Origin: rt.cmd.Origin, Status: rt.status, Detail: rt.detail, Unchanged: rt.unchanged, Refused: rt.refused, Conflict: rt.conflict}
+	if rt.conflict {
+		res.Registers = scheduleRegisters(rt.current)
+	}
+	if rt.status == StatusAcked {
+		res.Revision = rt.revision
+	}
 	if rt.cmd.Kind == KindRead && rt.status == StatusAcked {
 		res.Registers = append([]RegisterValue(nil), rt.current...)
 		res.SentAt, res.AnsweredAt = rt.readSentAt, rt.readAnsweredAt

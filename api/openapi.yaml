@@ -43,6 +43,20 @@ info:
     Writes are synchronous and confirmed: the response carries the device's
     read-back value (rounding visible, e.g. export 4995 -> 5000). No read-back
     within the timeout yields `504 command_failed` with `applied: unknown`.
+
+    ## Concurrent changes
+
+    `PUT /schedule` replaces the whole table, so an edit of an older copy
+    would undo what another client, the FoxESS cloud or the inverter's own
+    panel changed since. To prevent that, send back the `revision` that came
+    with the schedule: read `GET /state`, change `schedule`, send it with its
+    `revision`. If the inverter's table is another one by then, the answer
+    is `409 schedule_changed` and nothing is written: read it again, redo
+    the change, send that. Without a `revision` the table is replaced
+    whatever it holds.
+
+    The other settings need none: each command sets only the values it
+    names, and `PUT /settings` only the keys it carries.
 servers:
   - url: /api/v1
     description: >-
@@ -449,6 +463,16 @@ paths:
         self-use, max/min SoC 100/10, fd SoC 10, fd power 0), and the
         read-back shows that. The gateway replicates the device's full read-modify-write
         push including mirror blocks; that is an internal detail.
+
+        **Send `revision`** (from the schedule you changed) so that you do
+        not undo somebody else's change: the write happens only if the
+        inverter still holds that table, compared with a read just before
+        the write. Otherwise it is `409 schedule_changed`, nothing is
+        written, no write budget is spent, and `GET /state` has the current
+        table. The answer to a write with a `revision` carries the new one,
+        for the next edit. A repeat of a write that had already landed
+        succeeds. A `revision` that is not one is `400 invalid_value`.
+
         **Write gate (C-008):** the inverter must be identified and the
         feature's register encoding trusted for it. Refusals: `501
         write_unsupported` (`reason` unmapped / not_supported: impossible),
@@ -482,7 +506,14 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientRole'
         '409':
-          $ref: '#/components/responses/CommandInFlight'
+          description: >-
+            The schedule is not the one `revision` names (`schedule_changed`,
+            nothing written), a command is in flight (`command_in_flight`),
+            or a plausibility check fails (`checks_failing`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '503':
           $ref: '#/components/responses/InverterOffline'
         '504':
@@ -553,7 +584,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientRole'
         '409':
-          description: Held by another token, no group, or unavailable (`override_held`, `override_no_group`, `override_unavailable`, `command_in_flight`)
+          description: Held by another token, no group, or unavailable (`override_held`, `override_no_group`, `override_unavailable`, `command_in_flight`), or the schedule kept changing while it was placed (`schedule_changed`, nothing written; try again)
           content:
             application/problem+json:
               schema:
@@ -3016,6 +3047,15 @@ components:
           maxItems: 8
           items:
             $ref: '#/components/schemas/ScheduleGroup'
+        revision:
+          type: string
+          description: >-
+            Names this content of the schedule (opaque; the same content has
+            the same revision). Send back the one that came with the schedule
+            you changed: the write is refused with 409 schedule_changed when
+            the inverter's schedule is another one by then. Leave it out to
+            replace whatever the inverter holds. Absent from GET /state until
+            the whole table has been read.
     ScheduleGroup:
       type: object
       required: [index, enabled, start, end, work_mode, max_soc_pct, min_soc_on_grid_pct, fd_soc_pct, fd_pwr_w]
@@ -3771,6 +3811,7 @@ components:
             - not_found
             - invalid_value
             - schedule_overlap
+            - schedule_changed
             - command_in_flight
             - conflict
             - inverter_offline

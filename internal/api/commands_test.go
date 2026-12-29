@@ -232,7 +232,7 @@ func TestPutScheduleOverlap(t *testing.T) {
 	h := newHarness(t)
 	body := scheduleWith(
 		scheduleGroup{Index: 1, Enabled: true, Start: testTime1101, End: testTime1359, WorkMode: workModeForceCharge, MaxSocPct: 80, MinSocOnGridPct: 20, FdSocPct: 90, FdPwrW: 9500},
-		scheduleGroup{Index: 2, Enabled: true, Start: "13:00", End: "15:00", WorkMode: workModeForceDischarge, MaxSocPct: 50, MinSocOnGridPct: 10, FdSocPct: 30, FdPwrW: 8000})
+		scheduleGroup{Index: 2, Enabled: true, Start: tm1300, End: "15:00", WorkMode: workModeForceDischarge, MaxSocPct: 50, MinSocOnGridPct: 10, FdSocPct: 30, FdPwrW: 8000})
 	rr := h.do(t, httpPut, "/api/v1/schedule", RoleStandard, body)
 	checkProblem(t, rr, http.StatusBadRequest, "schedule_overlap")
 	if n := len(h.inv.injected()); n != 0 {

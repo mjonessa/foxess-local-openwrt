@@ -18,6 +18,7 @@ const (
 	tm1159 = "11:59"
 	tm1200 = "12:00"
 	tm1230 = "12:30"
+	tm1300 = "13:00"
 	tm1358 = "13:58"
 	tm1530 = "15:30"
 	tm1500 = "15:00"
@@ -44,8 +45,8 @@ func ownerTable() []uint16 {
 // seedOwner records the owner's table and the inverter's clock (15:00
 // on the inverter at ts).
 func seedOwner(h *harness, ts time.Time) {
-	h.st.RecordRegisters(ts, 48000, []uint16{1, 0, 0, 0, 0, 0, 0, 0, 0, 0})
-	h.st.RecordRegisters(ts, 48010, ownerTable())
+	h.seedRegs(ts, 48000, []uint16{1, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	h.seedRegs(ts, 48010, ownerTable())
 	h.st.RecordRegisters(ts, 40000, []uint16{2026, 11, 8, 15, 0, 0})
 }
 
@@ -262,8 +263,8 @@ func TestRunOverridesExpiry(t *testing.T) {
 		h := newHarness(t)
 		start := time.Now()
 		h.srv.clock = time.Now
-		h.st.RecordRegisters(start, 48000, []uint16{1, 0, 0, 0, 0, 0, 0, 0, 0, 0})
-		h.st.RecordRegisters(start, 48010, ownerTable())
+		h.seedRegs(start, 48000, []uint16{1, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+		h.seedRegs(start, 48010, ownerTable())
 		h.st.RecordRegisters(start, 40000, []uint16{2026, 11, 8, 15, 0, 0})
 		if rr := h.do(t, httpPut, pathOverride, RoleStandard, overrideBody(start.Add(20*time.Minute), 30)); rr.Code != http.StatusOK {
 			t.Fatalf("PUT: %d %s", rr.Code, rr.Body.String())
