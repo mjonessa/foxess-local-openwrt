@@ -21,7 +21,7 @@ func TestInstallDocKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(doc), "minisign -Vm SHA256SUMS -P "+key) {
+	if !strings.Contains(string(doc), "minisign -Vm SHA256SUMS -x SHA256SUMS.minisig -P "+key) {
 		t.Fatalf("INSTALL.md does not verify with the release key %s", key)
 	}
 	id := strings.TrimPrefix(strings.TrimSpace(lines[0]), "untrusted comment: minisign public key ")

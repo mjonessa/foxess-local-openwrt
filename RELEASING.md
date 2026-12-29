@@ -15,7 +15,7 @@ only accept binaries signed by the key built into them.
    done 2026-11-18 (key ID `553C34FE26291351`):
 
    ```bash
-   minisign -G -p foxess-local.pub -s foxess-local.key
+   minisign -G -E -p foxess-local.pub -s foxess-local.key   # -E (Ed25519): minisign 2 only; older versions make no other kind
    ```
 
    Keep `foxess-local.key` (and its password) offline and backed up.

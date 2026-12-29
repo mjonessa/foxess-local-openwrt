@@ -144,6 +144,7 @@ type GapEvent struct {
 // accounting (lastID = the last event delivered; missed = drops since
 // the last delivered gap).
 type subscriber struct {
+	viewer Viewer // zero: an internal one (Subscribe)
 	id     int64
 	ch     chan Event
 	lastID int64
@@ -160,6 +161,50 @@ type Bus struct {
 	subSeq int64
 	max    int // subscriber cap (0 = none): SetMaxSubscribers
 }
+
+// Viewer is who opens a live stream.
+type Viewer struct {
+	Addr   string // the peer's address
+	Public bool   // without a token
+}
+
+// The shares of the subscriber cap: one address may hold half of it
+// (behind a reverse proxy every client has the same one), the streams
+// without a token together half, and one address without a token a
+// quarter. So no single device can keep the token holders (Home
+// Assistant, the owner's UI) out.
+const (
+	addrShare       = 2
+	publicShare     = 2
+	publicAddrShare = 4
+)
+
+// roomLocked reports whether v may open one more stream.
+func (b *Bus) roomLocked(v Viewer) bool {
+	if b.max <= 0 {
+		return true
+	}
+	var addr, public, publicAddr int
+	for _, s := range b.subs {
+		same := s.viewer.Addr == v.Addr
+		if same {
+			addr++
+		}
+		if s.viewer.Public {
+			public++
+			if same {
+				publicAddr++
+			}
+		}
+	}
+	if len(b.subs) >= b.max || addr >= share(b.max, addrShare) {
+		return false
+	}
+	return !v.Public || (public < share(b.max, publicShare) && publicAddr < share(b.max, publicAddrShare))
+}
+
+// share is a part of the cap, at least one stream.
+func share(limit, part int) int { return max(1, limit/part) }
 
 // SetMaxSubscribers caps concurrent subscribers (0 = no cap): a LAN
 // device must not hold unbounded streams open (audit S6).
@@ -279,20 +324,21 @@ func (b *Bus) Subscribe() *Subscription {
 	return &Subscription{b: b, sub: s}
 }
 
-// Connect atomically registers a subscription — nil when the subscriber
-// cap is reached (SetMaxSubscribers) — and captures the replay
+// Connect atomically registers v's subscription — nil when the
+// subscriber cap, or v's share of it, is reached (SetMaxSubscribers) — and captures the replay
 // window (a publish interleaved between the two would be missed or
 // duplicated): wantReplay returns the events with id > replayFrom, or
 // the resync signal when the window is exceeded (replayFrom older than
 // the ring's oldest, or a non-zero id against an empty ring). Replay or
 // not, it ends with the latest snapshot (the current values).
-func (b *Bus) Connect(replayFrom int64, wantReplay bool) (*Subscription, []Event, bool, int64) {
+func (b *Bus) Connect(v Viewer, replayFrom int64, wantReplay bool) (*Subscription, []Event, bool, int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.max > 0 && len(b.subs) >= b.max {
+	if !b.roomLocked(v) {
 		return nil, nil, false, 0 // full: SetMaxSubscribers
 	}
 	sub := b.newSubscriberLocked()
+	sub.viewer = v
 	var replay []Event
 	var resync bool
 	var resyncID int64

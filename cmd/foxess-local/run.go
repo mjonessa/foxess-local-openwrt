@@ -590,6 +590,13 @@ func (h *handle) buildSim(cfg *config.Config) (*sim.Server, error) {
 		WebToken:     cfg.Sim.WebToken,
 		MinSoc:       cfg.Sim.MinSoc,
 		MinSocOnGrid: cfg.Sim.MinSocOnGrid,
+		// the API server is built after the sim: looked up per write
+		OverrideHeld: func() bool { return h.apiSrv != nil && h.apiSrv.OverrideHeld() },
+		Audit: func(summary string, res gateway.Result, err error) {
+			if h.apiSrv != nil {
+				h.apiSrv.AuditSim(summary, res, err)
+			}
+		},
 	}, h.st, h.gw, simAlert(h.bus), h.clk)
 }
 

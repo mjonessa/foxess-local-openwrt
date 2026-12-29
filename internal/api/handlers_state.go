@@ -320,6 +320,9 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request, tk Token) {
 		v := o.forCaller(tk)
 		body.ScheduleOverride = &v
 	}
+	if tk.ID == publicToken.ID {
+		body = body.withoutSerial()
+	}
 	writeJSON(w, http.StatusOK, body)
 }
 

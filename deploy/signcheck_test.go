@@ -28,16 +28,16 @@ func fakeDistWith(t *testing.T, version string, over map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
-		"foxess-local_linux_amd64": "\x7fELF…go1.27…v1.11.1…" + version + "…github.com/nicois/foxess-local",
+		appBinary:                  "\x7fELF…go1.27…v1.11.1…" + version + "…github.com/nicois/foxess-local",
 		"foxess-local_linux_arm64": "\x7fELF…" + version + "…",
 		"foxess-local_linux_armv7": "\x7fELF…" + version,
 		wizardBin:                  "\x7fELF…" + version + "…",
-		"installer.sh":             "#!/bin/sh\n",
-		"provision-openstick.sh":   "#!/bin/sh\n",
+		installerScript:            "#!/bin/sh\n",
+		provisionScript:            "#!/bin/sh\n",
 	}
 	maps.Copy(files, over)
 	var sums strings.Builder
-	for _, name := range []string{"foxess-local_linux_amd64", "foxess-local_linux_arm64", "foxess-local_linux_armv7", wizardBin, "installer.sh", "provision-openstick.sh"} {
+	for _, name := range []string{appBinary, "foxess-local_linux_arm64", "foxess-local_linux_armv7", wizardBin, installerScript, provisionScript} {
 		write(t, filepath.Join(dir, name), files[name])
 		h := sha256.Sum256([]byte(files[name]))
 		sums.WriteString(hex.EncodeToString(h[:]) + "  " + name + "\n")

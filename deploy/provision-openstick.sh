@@ -500,7 +500,7 @@ fetch_release() {
 		done
 	fi
 	if [ -f "$REL/SHA256SUMS.minisig" ]; then
-		minisign -Vqm "$REL/SHA256SUMS" -P "$RELEASE_KEY" || die "SHA256SUMS: bad signature — do not install; report it"
+		minisign -Vqm "$REL/SHA256SUMS" -x "$REL/SHA256SUMS.minisig" -P "$RELEASE_KEY" || die "SHA256SUMS: bad signature — do not install; report it"
 	elif [ -n "$ALLOW_UNSIGNED" ]; then
 		warn "no signature: unverified development files (--allow-unsigned); never for a real stick"
 	else
@@ -523,11 +523,16 @@ drop_release() {
 }
 
 # ---- 11. foxess-local ----
+# app_version: the installed app's version. Its own user owns the binary,
+# so it never runs as root.
+app_version() {
+	runuser -u foxess -- /var/lib/foxess-local/bin/foxess-local version 2>/dev/null || echo "version unknown"
+}
 step_install() {
 	[ -n "$INVERTER_IP" ] || return 0
 	local bin=/var/lib/foxess-local/bin/foxess-local
 	if [ -x "$bin" ]; then
-		ok "foxess-local installed ($("$bin" version 2>/dev/null || echo "version unknown")); it updates itself"
+		ok "foxess-local installed ($(app_version)); it updates itself"
 		return
 	fi
 	if [ -n "$CHECK" ]; then
@@ -537,6 +542,7 @@ step_install() {
 	fetch_release installer.sh foxess-local_linux_arm64
 	changed "verified $("$REL/foxess-local_linux_arm64" version) (key $RELEASE_KEY)"
 	local args=(install --inverter-ip "$INVERTER_IP" --fix)
+	[ -z "$ALLOW_UNSIGNED" ] || args+=(--allow-unsigned)
 	[ -z "$FORWARD_MODE" ] || args+=(--forward-mode "$FORWARD_MODE")
 	bash "$REL/installer.sh" "${args[@]}"
 	drop_release
@@ -601,9 +607,10 @@ step_appliance() {
 	fi
 	# foxess-local, waiting for an inverter address (the wizard sets it)
 	if [ -x /var/lib/foxess-local/bin/foxess-local ]; then
-		ok "foxess-local installed ($(/var/lib/foxess-local/bin/foxess-local version 2>/dev/null || echo "version unknown"))"
+		ok "foxess-local installed ($(app_version))"
 	elif [ -z "$CHECK" ]; then
 		local args=(install --no-inverter --fix)
+		[ -z "$ALLOW_UNSIGNED" ] || args+=(--allow-unsigned)
 		[ -z "$FORWARD_MODE" ] || args+=(--forward-mode "$FORWARD_MODE")
 		bash "$REL/installer.sh" "${args[@]}"
 		changed "foxess-local installed, without an inverter"

@@ -75,6 +75,9 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, tk Token) 
 	}
 	in.Report = &bundle.Report{Description: body.Description, Facts: facts}
 	in.Events = events
+	for _, k := range s.tok.List() {
+		in.TokenNames = append(in.TokenNames, k.Name)
+	}
 	if s.scanner != nil && s.scanner.Status().State == scan.StateDone {
 		in.Scan = s.scanner.Results()
 	}

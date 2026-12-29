@@ -284,6 +284,19 @@ func (s *Server) commandWorker(ctx context.Context, tk Token, cmd gateway.Comman
 	done <- out
 }
 
+// simToken is the simulator's client in the audit log: it holds the
+// simulator's API key, not a token.
+var simToken = Token{ID: "sim", Name: "simulator", Role: RoleStandard}
+
+// AuditSim records a simulator write like an API command.
+func (s *Server) AuditSim(summary string, res gateway.Result, waitErr error) {
+	confirmed := confirmedUnknown
+	if waitErr == nil {
+		confirmed = confirmedOf(res)
+	}
+	s.auditCommand(simToken, auditSummary(summary, res), confirmed)
+}
+
 // confirmedOf is the audit row's confirmation of a Wait result.
 func confirmedOf(res gateway.Result) string {
 	switch res.Status {

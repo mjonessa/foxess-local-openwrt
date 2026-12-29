@@ -523,7 +523,7 @@ path = %q
 	// The bus replay (SSE Last-Event-ID's data source): the session's
 	// discrete events in order, then the latest snapshot (snapshots are
 	// not replayed: the next supersedes each).
-	_, replay, _, _ := h.bus.Connect(0, true)
+	_, replay, _, _ := h.bus.Connect(api.Viewer{}, 0, true)
 	kinds := make([]string, 0, len(replay))
 	for _, ev := range replay {
 		kinds = append(kinds, ev.Kind)

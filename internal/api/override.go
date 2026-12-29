@@ -300,6 +300,9 @@ func (s *Server) currentOverride() *ScheduleOverride {
 	return &v
 }
 
+// OverrideHeld reports whether a schedule override is active.
+func (s *Server) OverrideHeld() bool { return s.currentOverride() != nil }
+
 // storedSchedule is the table as the store knows it, and when it was
 // read or written (zero: not known).
 func (s *Server) storedSchedule() (Schedule, time.Time, error) {

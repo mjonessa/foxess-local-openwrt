@@ -57,7 +57,7 @@ inverter's address.
    minisign key (key ID `553C34FE26291351`):
 
    ```bash
-   minisign -Vm SHA256SUMS -P RWRREykm/jQ8VVPcIxLpOEKOVyXC6B4/XP6i9qdkHRbDVlOTlm8vcIb3
+   minisign -Vm SHA256SUMS -x SHA256SUMS.minisig -P RWRREykm/jQ8VVPcIxLpOEKOVyXC6B4/XP6i9qdkHRbDVlOTlm8vcIb3
    sha256sum -c --ignore-missing SHA256SUMS
    ```
 
@@ -73,6 +73,11 @@ inverter's address.
    forged one. Updates do not have this gap: the installed binary checks
    every new release against the key it already holds.
 
+   The installer repeats this check before it runs the binary, so keep all
+   four files in one directory. It refuses a download it cannot check
+   (`--allow-unsigned` is for a binary you built yourself), and always
+   refuses a bad signature or a wrong checksum.
+
 3. **Install** (replace the address with your inverter's):
 
    ```bash
@@ -80,7 +85,7 @@ inverter's address.
    ```
 
    The installer checks the requirements — offering to install a missing
-   `nftables`, `iproute2` or `conntrack` and to turn on IPv4 forwarding,
+   `nftables`, `iproute2`, `conntrack` or `minisign`,
    one yes/no each (`--fix` says yes in a script), and printing the fix
    for any firewall in the way — asks **what the FoxESS cloud may receive** —
    nothing, readings only, or everything as before (`--forward-mode`
@@ -358,10 +363,12 @@ neither filtered nor served.
   A `full-read-only` token reads everything an installer can (messages,
   tokens, register reads) and changes nothing: for an assistant or a
   support session.
-- Without a token, visitors see the dashboard only — no other pages, no
-  settings. `[access] public_all_pages = true` lets them view (never
-  change) the other pages too; `public_read_only = false` requires a token
-  for everything.
+- A new install shows nothing without a token (`[access]
+  public_read_only = false`; installs from before v0.12 keep their
+  setting). With `true`, or System → Access, visitors without a token see
+  the dashboard only — no other pages, no settings, no serial number;
+  `public_all_pages = true` lets them view (never change) the other pages
+  too.
 
 ## Other inverter models
 
