@@ -17,7 +17,7 @@
 #                        installer (skipped when already installed: an
 #                        installed copy updates itself)
 #   --appliance          prepare an appliance stick for someone else
-#                        (D-031): foxess-local without an inverter, the
+#                        (D-038): foxess-local without an inverter, the
 #                        setup wizard, the stick's hotspot name and
 #                        password, and its label (~/foxess-label/);
 #                        ModemManager masked, the IMEI checked
@@ -548,11 +548,11 @@ step_install() {
 	drop_release
 }
 
-# ---- 12. the appliance (D-031) ----
+# ---- 12. the appliance (D-038) ----
 WIZARD_DIR=/usr/local/lib/foxess-wizard
 WIZARD="$WIZARD_DIR/foxess-wizard"
 WIZARD_ID=/etc/foxess-wizard/hotspot.env
-WIZARD_UNIT='# provision-openstick.sh --appliance: the OpenStick setup wizard (D-031)
+WIZARD_UNIT='# provision-openstick.sh --appliance: the OpenStick setup wizard (D-038)
 [Unit]
 Description=foxess OpenStick setup wizard
 Wants=NetworkManager.service
@@ -694,7 +694,7 @@ default_password_accounts() {
 seal() {
 	local u newpw="" uuids
 	[ -x "$WIZARD" ] && [ -f "$WIZARD_ID" ] || die "--seal: this stick is not an appliance yet (run --appliance first)"
-	say "sealing (D-031)"
+	say "sealing (D-038)"
 	KEYS_ONLY=1
 	step_ssh
 	for u in $(default_password_accounts); do

@@ -67,7 +67,7 @@ traces_down: [05-coverage.md, 06-tests.md]
 **Classification**: pacing
 **Alternatives considered**:
 - big-bang cutover (broker + policy + API at once): rejected — failure isolation is lost; a codec bug would look like a broker bug.
-**Traces**: P-001; `docs/recon/runbook.md` with go/no-go gates + rollback (rewritten 2026-11-08: gate deploy is 1a, data-path swap is 1b); plan 2 gates; DEF-001 (post-cut alerting is the open gap this rollout paces toward).
+**Traces**: P-001; runbook 1a/1b with go/no-go gates + rollback (rewritten 2026-11-08: gate deploy is 1a, data-path swap is 1b); plan 2 gates; DEF-001 (post-cut alerting is the open gap this rollout paces toward).
 
 ## Key behaviours
 

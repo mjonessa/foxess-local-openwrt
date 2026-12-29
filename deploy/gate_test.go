@@ -259,7 +259,7 @@ if bash check-gate.sh; then echo "== check ok"; else echo "== check failed"; fi
 	}
 }
 
-// TestGateConfigured (D-031): `configured` is the gate units'
+// TestGateConfigured (D-038): `configured` is the gate units'
 // ExecCondition. With no inverter address (installer --no-inverter) it
 // exits 1 and says why, so systemd leaves the units inactive instead of
 // failed (foxess-local.service Wants the gate); with one it exits 0.

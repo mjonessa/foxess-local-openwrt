@@ -1,5 +1,5 @@
 // Package mdns answers "<host>.local" on the home network (design
-// D-031, "Reaching the wizard"): A records only, for the stick's own
+// D-038, "Reaching the wizard"): A records only, for the stick's own
 // IPv4 address. The OpenStick image runs no mDNS responder of its own.
 package mdns
 

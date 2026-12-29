@@ -323,7 +323,7 @@ func TestInstallerUIProbeKeepsStderr(t *testing.T) {
 	}
 }
 
-// TestInstallerDetectMACNoAddress (D-031): with no inverter address
+// TestInstallerDetectMACNoAddress (D-038): with no inverter address
 // (--no-inverter) detect_mac must find nothing. `ip neigh show ""` lists
 // every neighbour, and the first one's MAC would be recorded as the
 // dongle's.
@@ -348,7 +348,7 @@ const (
 	testInverterEnv = "INVERTER_IP=" + testInverterIP + "\n"
 )
 
-// TestInstallerGateInverterIP (D-031): the inverter address in gate.env
+// TestInstallerGateInverterIP (D-038): the inverter address in gate.env
 // (the last INVERTER_IP line), empty for an install without one or no
 // file — and never a failure under set -euo pipefail.
 func TestInstallerGateInverterIP(t *testing.T) {
@@ -376,7 +376,7 @@ func TestInstallerGateInverterIP(t *testing.T) {
 	}
 }
 
-// TestInstallerSetsInverterLater (D-031): a gate.env seeded without an
+// TestInstallerSetsInverterLater (D-038): a gate.env seeded without an
 // inverter address takes one from a later install --inverter-ip.
 func TestInstallerSetsInverterLater(t *testing.T) {
 	line := installerPart(t, `sed -i "s/\^INVERTER_IP=\.\*/INVERTER_IP=\$INVERTER_IP/" /etc/foxess-local/gate\.env`)

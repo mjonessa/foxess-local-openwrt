@@ -1,3 +1,5 @@
+-include local.mk
+
 GIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 
 .PHONY: all foxess-local installer fmdata tag release sign verify-release publish prerelease final image synthdb pgo flakehunt flakehunt-race
@@ -48,8 +50,8 @@ VERSION ?=
 REPO ?=
 DIST ?= dist
 # The secret key lives in another account; that account runs `make sign`
-# (e.g. make -C <this checkout> sign VERSION=…). Override per run.
-SIGN_KEY ?= /home/nfarrell/foxess-key/foxess-local.key
+# (e.g. make -C <this checkout> sign VERSION=…). SIGN_KEY is set in
+# local.mk (git-ignored, -include'd above) or on the make command line.
 BUMP ?=
 PRE ?=
 tag:
@@ -63,6 +65,7 @@ release:
 	install -m 0666 /dev/null $(DIST)/SHA256SUMS.minisig
 
 sign:
+	@test -n "$(SIGN_KEY)" || { echo "SIGN_KEY is not set: define it in local.mk (git-ignored) or run make sign SIGN_KEY=<path> VERSION=…" >&2; exit 2; }
 	@test -n "$(VERSION)" || { echo "make sign VERSION=vX.Y.Z" >&2; exit 2; }
 	@test -w $(DIST)/SHA256SUMS.minisig || { echo "$(DIST)/SHA256SUMS.minisig is not writable by $$(id -un): run make release first" >&2; exit 2; }
 	@bash deploy/sign-check.sh "$(VERSION)" "$(DIST)"

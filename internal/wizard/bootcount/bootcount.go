@@ -1,5 +1,5 @@
 // Package bootcount turns three unplug/replug cycles within five
-// minutes into a hotspot request (design D-031, "When the hotspot
+// minutes into a hotspot request (design D-038, "When the hotspot
 // opens"). The stick has no battery-backed clock, so it counts short
 // boots: each boot's uptime is recorded on flash as it passes 10, 30,
 // 60 and 120 s. Three replugs make two short boots; the third boot
