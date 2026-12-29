@@ -45,3 +45,16 @@ repos:
         language: system
         pass_filenames: false
         files: ^(CHANGELOG\.md|tools/changelog/.*\.go)$
+
+  - repo: local
+    hooks:
+      # Type-check the UI modules (// @ts-check + JSDoc). The node hook
+      # installs the pinned TypeScript, so CI and local runs match.
+      - id: js-typecheck
+        name: typecheck UI JavaScript (tsc)
+        entry: tsc --noEmit -p internal/web/static/js/tsconfig.json
+        language: node
+        additional_dependencies:
+          - typescript@5.7.3
+        pass_filenames: false
+        files: ^internal/web/static/js/.*\.(js|json|ts)$
