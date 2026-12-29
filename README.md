@@ -55,8 +55,8 @@ flowchart LR
 ```
 
 - **Gate** (C-007): default-deny on the inverter's source IP. Only the
-  tproxied cloud channel, DNS (local resolver, observation only), and NTP
-  pass; everything else drops + logs.
+  tproxied cloud channel passes; everything else drops + logs. DNS (to a
+  local resolver) and NTP are opt-ins in `gate.env`.
 - **Frame service**: sole decoder. c2s is recorded; every s2c frame passes
   one policy decision (C-001: upstream→inverter is deny-all except `full`
   mode, an active maintenance window, and read requests in
@@ -100,7 +100,7 @@ deleted; one window stops recording at `retention.capture_max_mb`
 
 | Surface | Runs as | Privilege |
 |---|---|---|
-| Egress gate (nftables + TPROXY) | root units, fixed checked-in scripts | blocks everything the inverter sends except its cloud channel (handed to the app), DNS and NTP; fails closed from early boot |
+| Egress gate (nftables + TPROXY) | root units, fixed checked-in scripts | blocks everything the inverter sends except its cloud channel (handed to the app); lets nobody else reach the inverter listener; fails closed from early boot |
 | Gate check (every 5 min) | root | re-applies the gate if rules vanish; alerts in the journal |
 | The app | unprivileged `foxess` user | `CAP_NET_ADMIN` only (the TPROXY listener), systemd-sandboxed, writes only its state directory |
 | Web UI and API (:18080) | the app | LAN sources only; every write needs a token with the right role (read-only < standard < expert < installer) |
@@ -148,15 +148,16 @@ All optional. Paths derive from `state_dir` unless set explicitly.
 | `tls.identity_hint` | `true` | present the captured cloud leaf identity on local sessions; prox's live mirror overrides it whenever an upstream observation exists, so the baked identity fills the flows mirroring cannot serve; the dialed IP is unioned into the SANs |
 | `server.inverter_listen` | `0.0.0.0:14431` | TPROXY listener; port must equal the gate's tproxy target |
 | `server.http_listen` | `0.0.0.0:18080` | REST/UI listener |
-| `access.public_read_only` | `true` | unauthenticated GET floor (the dashboard) |
+| `access.public_read_only` | `true` | unauthenticated GET floor (the dashboard, without the serial number); the installer writes `false` on a new install |
 | `access.public_all_pages` | `false` | unauthenticated sessions may also open the other pages (read-only); off: dashboard only, no page tabs |
 | `net.allow_public` | `false` | LAN-source guard |
 | `net.extra_allowed` | `[]` | extra allowed source CIDRs |
 | `net.host_names` | `[]` | extra names the UI may be reached by (others are refused: DNS rebinding); IPs, localhost, the hostname and `.local`/`.lan`/`.home.arpa`/`.internal` always work |
-| `retention.raw_hours` | `72` | raw frame/telemetry retention (measured from stream close) |
+| `retention.raw_hours` | `72` | raw frame/telemetry retention, by the age of each row |
 | `retention.buckets_days` | `365` | rollup horizon |
 | `retention.min_free_mb` | `200` | disk guard: below this much free space (capped at 10 % of the filesystem) the oldest raw data is discarded hourly, and upgrades do not download |
 | `retention.chunk_bytes_hours` | `0` | captured payload bytes kept after close (trace contribution); 0 = off |
+| `retention.audit_days` | `365` | audit events kept; 0 = keep forever |
 | `store.path` | `<state_dir>/foxess.db` | SQLite path |
 | `tokens.path` | `<state_dir>/tokens.json` | token store |
 | `certs.manifest` | `<state_dir>/certs/cert-manifest.json` | cert material; missing on first start → the app self-bootstraps the T2 anchor there |

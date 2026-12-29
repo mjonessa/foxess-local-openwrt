@@ -48,7 +48,7 @@ for arch in ${ARCHES:-amd64 arm64 armv7}; do
 		go build -trimpath -buildvcs=false -ldflags "$ldflags" \
 		-o "$DIST/foxess-local_linux_$arch" ./cmd/foxess-local
 done
-# the OpenStick setup wizard (D-031): the stick is arm64 only
+# the OpenStick setup wizard (D-038): the stick is arm64 only
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
 	go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$VERSION" \
 	-o "$DIST/foxess-wizard_linux_arm64" ./cmd/foxess-wizard

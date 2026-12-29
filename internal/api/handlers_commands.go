@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"foxesslocal/internal/gateway"
+	"foxesslocal/internal/schedule"
 )
 
 // commandResponse is one terminal outcome of a synchronous write:
@@ -167,7 +168,8 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 // the client went away (the worker still completes the audit).
 func (s *Server) runCommand(r *http.Request, tk Token, cmd gateway.Command, summary string, readBack any) commandResponse {
 	done := make(chan workerOut, 1)
-	go s.commandWorker(r.Context(), tk, cmd, summary, done)
+	ctx := r.Context()
+	s.workers.Go(func() { s.commandWorker(ctx, tk, cmd, summary, done) })
 	select {
 	case out := <-done:
 		return s.commandOutcome(out, tk, summary, readBack)
@@ -239,6 +241,11 @@ type workerOut struct {
 	waitErr   error
 }
 
+// WaitCommands waits for the commands still running: a worker outlives
+// its request, and its last act is the audit row. The host calls it
+// after the HTTP server has stopped, before it closes the store.
+func (s *Server) WaitCommands() { s.workers.Wait() }
+
 // commandWorker runs the submit → read-back → audit sequence for one
 // command. The context is detached from the request (the client going
 // away must not abandon an in-flight device write — the audit row must
@@ -276,6 +283,19 @@ func (s *Server) commandWorker(ctx context.Context, tk Token, cmd gateway.Comman
 	}
 	s.auditCommand(tk, auditSummary(summary, out.res), confirmed)
 	done <- out
+}
+
+// simToken is the simulator's client in the audit log: it holds the
+// simulator's API key, not a token.
+var simToken = Token{ID: "sim", Name: "simulator", Role: RoleStandard}
+
+// AuditSim records a simulator write like an API command.
+func (s *Server) AuditSim(summary string, res gateway.Result, waitErr error) {
+	confirmed := confirmedUnknown
+	if waitErr == nil {
+		confirmed = confirmedOf(res)
+	}
+	s.auditCommand(simToken, auditSummary(summary, res), confirmed)
 }
 
 // confirmedOf is the audit row's confirmation of a Wait result.
@@ -532,7 +552,7 @@ type scheduleWindow struct {
 
 // scheduleGroups is the 48010 group count (the spec's Schedule.groups
 // fixed size).
-const scheduleGroups = 8
+const scheduleGroups = schedule.Groups
 
 // hhmmZero is the normalized zero time for unused groups.
 const hhmmZero = "00:00"

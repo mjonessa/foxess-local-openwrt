@@ -470,23 +470,23 @@ func mergeHeader(a, b map[string]string) map[string]string {
 func TestBusSubscriberCap(t *testing.T) {
 	b := NewBus()
 	b.SetMaxSubscribers(2)
-	s1, _, _, _ := b.Connect(0, false)
-	s2, _, _, _ := b.Connect(0, false)
+	s1, _, _, _ := b.Connect(Viewer{Addr: "a"}, 0, false)
+	s2, _, _, _ := b.Connect(Viewer{Addr: "b"}, 0, false)
 	if s1 == nil || s2 == nil {
 		t.Fatal("connects under the cap refused")
 	}
-	if s3, _, _, _ := b.Connect(0, false); s3 != nil {
+	if s3, _, _, _ := b.Connect(Viewer{Addr: "c"}, 0, false); s3 != nil {
 		t.Fatal("a third subscriber past the cap of 2")
 	}
 	s1.Close()
-	if s4, _, _, _ := b.Connect(0, false); s4 == nil {
+	if s4, _, _, _ := b.Connect(Viewer{Addr: "c"}, 0, false); s4 == nil {
 		t.Fatal("refused after a subscriber left")
 	}
 
 	h := newHarness(t)
 	h.bus.SetMaxSubscribers(0)
 	h.srv.bus.SetMaxSubscribers(1)
-	held, _, _, _ := h.srv.bus.Connect(0, false)
+	held, _, _, _ := h.srv.bus.Connect(Viewer{}, 0, false)
 	defer held.Close()
 	rr := h.do(t, httpGet, "/api/v1/events", RoleReadOnly, nil)
 	checkProblem(t, rr, http.StatusServiceUnavailable, "too_many_streams")

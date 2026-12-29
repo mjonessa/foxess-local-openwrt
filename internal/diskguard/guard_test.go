@@ -157,3 +157,39 @@ func TestRunHourly(t *testing.T) {
 		}
 	})
 }
+
+// TestRunWoken: a write that failed on a full disk gets a check without
+// waiting for the hour, but at most one a minute.
+func TestRunWoken(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		f := &fakeStore{oldest: now.Add(-30 * 24 * time.Hour), free: 500 * mb, bytesPerHour: mb}
+		var alerts []string
+		g := newGuard(f, now, &alerts)
+		wake := make(chan struct{}, 1)
+		g.Wake = wake
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go g.Run(ctx)
+		synctest.Wait()
+		f.mu.Lock()
+		f.free = 10 * mb
+		f.mu.Unlock()
+		passes := func() int {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return len(f.cutoffs)
+		}
+		wake <- struct{}{} // seconds after the first check
+		synctest.Wait()
+		if n := passes(); n != 0 {
+			t.Fatalf("%d passes within the minute", n)
+		}
+		time.Sleep(61 * time.Second)
+		wake <- struct{}{}
+		synctest.Wait()
+		if passes() == 0 {
+			t.Fatal("no check after a failed write")
+		}
+	})
+}

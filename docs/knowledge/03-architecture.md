@@ -40,7 +40,7 @@ The plan-1 MQTT surface (`internal/broker`, `internal/certlab`, `internal/profil
 **Why separate**: the gate is the network-layer half of C-001/C-002/C-007; it lives outside the binary's lifecycle (C-006 — one binary, pure Go), and its ruleset is a deploy artifact (runbook 1a), not code.
 
 ### Local resolver (dnsmasq, host-level on the gateway host)
-**Responsibility**: the inverter's resolver (its static config points at the gateway host); forwards queries upstream and logs them (recon data + flow attribution). No name override — flow-level capture makes name-scoped interception redundant (the DNS override is the documented fallback for a lost vantage point only).
+**Responsibility**: optional since 2026-12-29 (the gate drops the inverter's DNS unless `ALLOW_DNS=1`): the inverter's resolver (its static config points at the gateway host); forwards queries upstream and logs them (recon data + flow attribution). No name override — flow-level capture makes name-scoped interception redundant (the DNS override is the documented fallback for a lost vantage point only).
 **Why separate**: observation duty + fallback insurance; replaceable by any forwarding resolver with logging.
 
 ### Plan 2 modules (implemented 2026-11-13)
@@ -51,7 +51,7 @@ The plan-1 MQTT surface (`internal/broker`, `internal/certlab`, `internal/profil
 ```
 inverter ──all egress (static config: gateway = the gateway host)──> egress gate (nftables)
   gate: tproxied cloud channel TCP/14431 (real dst preserved) ──> frame service (TLS T2, frame decode, D-014)
-  gate: DNS ──> local resolver (dnsmasq: upstream forward + query log; observation only — inverter dials raw IP)
+  gate: DNS (only with ALLOW_DNS=1) ──> local resolver (dnsmasq: upstream forward + query log; observation only — inverter dials raw IP)
   gate: firmware/unknown ──> DROP + log (C-007; C-002 flow layer)
 frame service ──frame hooks──> capture + policy (plan 2)
 HA (foxess-control) ──REST :18080──> api ──> gateway ──command frames──> frame service ──> inverter

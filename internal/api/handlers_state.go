@@ -1,12 +1,12 @@
 package api
 
 import (
-	"fmt"
 	"math"
 	"net/http"
 	"time"
 
 	"foxesslocal/internal/frame"
+	"foxesslocal/internal/schedule"
 	"foxesslocal/internal/settings"
 	"foxesslocal/internal/socest"
 	"foxesslocal/internal/store"
@@ -65,17 +65,17 @@ const (
 
 // Work-mode names (the spec's WorkMode enum).
 const (
-	workModeSelfUse        = "self-use"
+	workModeSelfUse        = schedule.SelfUse
 	workModeFeedIn         = "feed-in"
 	workModeBackup         = "backup"
 	workModePeakShaving    = "peak-shaving"
 	workModePowerStation   = "power-station"
-	workModeForceCharge    = "force-charge"
-	workModeForceDischarge = "force-discharge"
+	workModeForceCharge    = schedule.ForceCharge
+	workModeForceDischarge = schedule.ForceDischarge
 	// workModeVPPDischarge is wire mode 9: the force discharge Amber
 	// writes through the FoxESS cloud (issue 1; profile §5). Outside the
 	// spec enum; a schedule write may keep it, never create it.
-	workModeVPPDischarge = "vpp-discharge"
+	workModeVPPDischarge = schedule.VPPDischarge
 )
 
 // Power is the spec's Power schema (the 150 B telemetry, signed W).
@@ -193,32 +193,7 @@ type Limits struct {
 }
 
 // ScheduleGroup is the spec's ScheduleGroup (one of the 8 groups).
-type ScheduleGroup struct {
-	Index           int    `json:"index"`
-	Enabled         bool   `json:"enabled"`
-	Start           string `json:"start"`
-	End             string `json:"end"`
-	WorkMode        string `json:"work_mode"`
-	MaxSocPct       int    `json:"max_soc_pct"`
-	MinSocOnGridPct int    `json:"min_soc_on_grid_pct"`
-	FdSocPct        int    `json:"fd_soc_pct"`
-	FdPwrW          int    `json:"fd_pwr_w"`
-
-	// Read-only detail (GET /state; absent from PUT /schedule's
-	// read-back). Default: the enabled 00:00–23:59 group — the cloud's
-	// "remaining time" mode, what runs outside every other window.
-	Default bool `json:"default,omitempty"`
-	// AfterCutoff: a force window's action once it reaches its cut-off
-	// SoC ("standby" | "self-use"; absent when not a force window or the
-	// value is not one we know).
-	AfterCutoff *string `json:"after_cutoff,omitempty"`
-	// From the group's parameter block (57000 + 50·(k−1), read with the
-	// settings): the window's grid import / export limit (W) and whether
-	// it uses PV. Absent until read.
-	ImportLimitW *int  `json:"import_limit_w,omitempty"`
-	ExportLimitW *int  `json:"export_limit_w,omitempty"`
-	PV           *bool `json:"pv,omitempty"`
-}
+type ScheduleGroup = schedule.Group
 
 // Wire codes for the after-cutoff action (48010 +8): the cloud's Back
 // Up and Feed in Priority options collapse to self-use on the wire
@@ -257,10 +232,7 @@ const (
 )
 
 // Schedule is the spec's Schedule (the 48000/48010 table).
-type Schedule struct {
-	Enabled bool            `json:"enabled"`
-	Groups  []ScheduleGroup `json:"groups"`
-}
+type Schedule = schedule.Schedule
 
 // State is the spec's State schema (the /state body).
 type State struct {
@@ -319,6 +291,9 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request, tk Token) {
 	if o := body.ScheduleOverride; o != nil {
 		v := o.forCaller(tk)
 		body.ScheduleOverride = &v
+	}
+	if tk.ID == publicToken.ID {
+		body = body.withoutSerial()
 	}
 	writeJSON(w, http.StatusOK, body)
 }
@@ -603,12 +578,6 @@ var scheduleWorkModes = map[int]string{
 	9: workModeVPPDischarge,
 }
 
-// dischargeMode reports whether a schedule work mode is a force
-// discharge (the spec's 7, or Amber's 9).
-func dischargeMode(m string) bool {
-	return m == workModeForceDischarge || m == workModeVPPDischarge
-}
-
 // scheduleOf maps the store's slot table to the spec's Schedule
 // (always 8 groups; an absent group is a disabled zero group).
 func scheduleOf(slots []store.Slot, enabled bool) Schedule {
@@ -621,15 +590,15 @@ func scheduleOf(slots []store.Slot, enabled bool) Schedule {
 		if i < len(slots) {
 			sl := slots[i]
 			g.Enabled = sl.Enabled
-			g.Start = hhmm(sl.StartH, sl.StartM)
-			g.End = hhmm(sl.EndH, sl.EndM)
+			g.Start = schedule.HHMM(sl.StartH, sl.StartM)
+			g.End = schedule.HHMM(sl.EndH, sl.EndM)
 			g.WorkMode = scheduleWorkMode(sl.WorkMode)
 			g.MaxSocPct = sl.MaxSoc
 			g.MinSocOnGridPct = sl.MinSoc
 			g.FdSocPct = sl.FDSoc
 			g.FdPwrW = sl.FDPower
 			g.Default = sl.Enabled && g.Start == hhmmZero && g.End == hhmmDayEnd
-			if g.WorkMode == schedForceCharge || dischargeMode(g.WorkMode) {
+			if g.WorkMode == schedForceCharge || schedule.Discharges(g.WorkMode) {
 				if name, ok := afterCutoffs[sl.AfterCutoff]; ok {
 					g.AfterCutoff = &name
 				}
@@ -683,11 +652,6 @@ func scheduleWorkMode(wire int) string {
 		return name
 	}
 	return workModeSelfUse
-}
-
-// hhmm formats one register HH:MM pair.
-func hhmm(h, m int) string {
-	return fmt.Sprintf("%02d:%02d", h, m)
 }
 
 // int16Modulus is the int16 two's-complement modulus (the meter

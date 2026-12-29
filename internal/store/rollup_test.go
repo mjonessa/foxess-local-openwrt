@@ -88,8 +88,9 @@ func TestRollUpDirectionSplits(t *testing.T) {
 		t.Fatalf("HistoryBuckets: %v, %d rows", err, len(got))
 	}
 	a := got[0]
-	if a.GridAvg != 0 || a.GridImpWh != 90*300*5/3600 || a.GridExpWh != 90*300*5/3600 {
-		t.Errorf("grid avg %d imp %d exp %d, want 0/37/37", a.GridAvg, a.GridImpWh, a.GridExpWh)
+	// 90 samples x 300 W x 5 s = 37.5 Wh per direction, rounded.
+	if a.GridAvg != 0 || a.GridImpWh != 38 || a.GridExpWh != 38 {
+		t.Errorf("grid avg %d imp %d exp %d, want 0/38/38", a.GridAvg, a.GridImpWh, a.GridExpWh)
 	}
 }
 

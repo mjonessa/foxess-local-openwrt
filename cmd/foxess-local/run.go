@@ -16,8 +16,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
+	"sync"
 	"time"
 
 	pconfig "github.com/nicois/prox/pkg/config"
@@ -30,11 +29,9 @@ import (
 	"foxesslocal/internal/certgen"
 	"foxesslocal/internal/config"
 	"foxesslocal/internal/device"
-	"foxesslocal/internal/diskguard"
 	"foxesslocal/internal/diskspace"
 	"foxesslocal/internal/emudhra"
 	"foxesslocal/internal/forward"
-	"foxesslocal/internal/frame"
 	"foxesslocal/internal/framesvc"
 	"foxesslocal/internal/fwstore"
 	"foxesslocal/internal/gateway"
@@ -49,7 +46,6 @@ import (
 	"foxesslocal/internal/settings"
 	"foxesslocal/internal/sim"
 	"foxesslocal/internal/siteclock"
-	"foxesslocal/internal/socest"
 	"foxesslocal/internal/store"
 	"foxesslocal/internal/update"
 	"foxesslocal/internal/web"
@@ -68,27 +64,11 @@ type runOption func(*runOpts)
 // browsers and Home Assistant need a handful (audit S6).
 const maxStreams = 32
 
-// livenessTick is how often silence is re-checked (offline within a tick
-// of api.OnlineWindow).
-const livenessTick = time.Second
-
 // httpReadHeaderTimeout bounds the HTTP header read (slowloris guard).
 const httpReadHeaderTimeout = 10 * time.Second
 
-// httpShutdownTimeout bounds the graceful HTTP shutdown.
-const httpShutdownTimeout = 10 * time.Second
-
-// maintenanceInterval is the store's retention maintenance cadence.
-const maintenanceInterval = 60 * time.Second
-
-// pemFileMode is the mode for the derived PEM material (caMaterial).
+// pemFileMode is the mode of the vendor root written for prox.
 const pemFileMode = 0o600
-
-// certDirMode is the mode for the cert manifest directory (bootstrap).
-const certDirMode = 0o700
-
-// pemCertType is the PEM block type of an X.509 certificate.
-const pemCertType = "CERTIFICATE"
 
 type runOpts struct {
 	prox *prox.Prox
@@ -138,15 +118,21 @@ type handle struct {
 	clk     func() time.Time
 	// gateLib is the gate files' directory (gateLibDir; a test's own)
 	gateLib string
-	st      *store.Store
-	fwd     *forward.State
-	maint   *forward.Maintenance
-	gw      *gateway.Gateway
-	svc     *framesvc.Service
-	bus     *api.Bus
-	sim     *sim.Server
-	sched   *forward.Scheduler
-	prox    *prox.Prox
+	// waitStreamsHook and storeClosingHook let a test observe Shutdown's
+	// order (nil outside tests).
+	waitStreamsHook, storeClosingHook func()
+	// loops are the background loops, ended by stopLoops (Shutdown)
+	loops     sync.WaitGroup
+	stopLoops context.CancelFunc
+	st        *store.Store
+	fwd       *forward.State
+	maint     *forward.Maintenance
+	gw        *gateway.Gateway
+	svc       *framesvc.Service
+	bus       *api.Bus
+	sim       *sim.Server
+	sched     *forward.Scheduler
+	prox      *prox.Prox
 
 	proxOwned bool // run built it (Start runs its listener)
 	// fatal carries a supervised component's unrecoverable error
@@ -159,32 +145,6 @@ type handle struct {
 	ln       net.Listener
 	srv      *http.Server
 	upd      *update.Service // self-upgrade (D-023)
-}
-
-// run builds the full stack from cfg (config load is the caller's).
-// Order per the wiring: store → forward state → maintenance window → gateway (with
-// the lazy injector that breaks the gw → svc cycle) → frame service
-// (registered on the prox pipeline, observer wired to the bus) → API
-// → sim → scheduler → HTTP listener. Nothing starts here: Start runs
-// the background loops, Shutdown drains them (prox first, then the
-// HTTP server, then the store).
-// attachCapture wires the prox capture registry to the store (per-
-// connection capture persistence, the plan's data path). Chunk byte
-// capture (trace contribution) is opt-in and must be set before any
-// stream opens — the registry decides per stream at Open (G2).
-func attachCapture(p *prox.Prox, st *store.Store, chunkBytesHours int) {
-	if chunkBytesHours > 0 {
-		p.Capture.EnableBytes()
-	}
-	st.AttachRegistry(p.Capture)
-}
-
-// installIdentityHint wires the captured cloud leaf identity onto local
-// sessions (tls.identity_hint). The selector always speaks; prox's live
-// mirror overrides it whenever an upstream observation exists.
-func installIdentityHint(p *prox.Prox, h *handle) {
-	p.SetLeafSelector(leafhint.New(p.Leaves,
-		func(kind, detail string) { h.st.RecordAudit(h.clk(), kind, detail) }, nil).Fn())
 }
 
 func run(cfg *config.Config, opts ...runOption) (*handle, error) {
@@ -303,126 +263,6 @@ const httpIdleTimeout = 2 * time.Minute
 // source build. [update] repo overrides it.
 var releaseRepo = ""
 
-// updateHTTPTimeout bounds each release request (the binary is ~15 MB).
-const updateHTTPTimeout = 2 * time.Minute
-
-// buildUpdate assembles the self-upgrade service (D-023): the release
-// key embedded in this binary, the repository, and this binary's path.
-func buildUpdate(cfg *config.Config) *update.Service {
-	exe, err := os.Executable()
-	if err == nil {
-		if r, err := filepath.EvalSymlinks(exe); err == nil {
-			exe = r
-		}
-	}
-	var key *update.PublicKey
-	if k := strings.TrimSpace(string(deploy.ReleaseKey)); k != "" {
-		if pk, err := update.ParsePublicKey(k); err == nil {
-			key = &pk
-		} else {
-			slog.Warn("update: the embedded release key does not parse; self-upgrade disabled", "err", err)
-		}
-	}
-	repo := cfg.Update.Repo
-	if repo == "" {
-		repo = releaseRepo
-	}
-	return &update.Service{
-		U: &update.Updater{
-			// FOXESS_UPDATE_API points the release check at a mirror (or a
-			// test server); the signature check is unaffected
-			Repo: repo, API: os.Getenv("FOXESS_UPDATE_API"), Client: &http.Client{Timeout: updateHTTPTimeout}, Key: key,
-			Current: version, Arch: runtime.GOARCH, Exe: exe,
-			FreeSpace: diskspace.Free, MinFree: minFreeBytes(cfg),
-			// the config file's choice; the service reads the live
-			// setting instead (useUpdateSettings)
-			Prerelease: func() bool { return cfg.Update.Prerelease },
-		},
-		Interval:  func() time.Duration { return time.Duration(cfg.Update.IntervalHours()) * time.Hour },
-		Container: os.Getenv("FOXESS_CONTAINER") != "",
-	}
-}
-
-// updateAttemptedKey is the last version auto-apply tried (a store
-// setting: a restart or a rollback must not retry it).
-const updateAttemptedKey = "update.auto_attempted"
-
-// useUpdateSettings makes the update service follow the installer's
-// settings live (channel, interval, auto-apply).
-func (h *handle) useUpdateSettings() {
-	if h.set == nil {
-		return
-	}
-	h.upd.U.Prerelease = func() bool { return h.set.Get().UpdatePrerelease }
-	h.upd.Interval = func() time.Duration { return h.set.Get().UpdateInterval }
-	h.upd.AutoApply = func() bool { return h.set.Get().UpdateAutoApply }
-	h.upd.Attempted = func() string {
-		v, _, err := h.st.Setting(updateAttemptedKey)
-		if err != nil {
-			return ""
-		}
-		return v
-	}
-	h.upd.SetAttempted = func(tag string) {
-		if err := h.st.SetSetting(updateAttemptedKey, tag); err != nil {
-			slog.Warn("update: the auto-apply attempt was not recorded", "err", err)
-		}
-	}
-}
-
-// minFreeBytes is the configured critical free-space level in bytes.
-func minFreeBytes(cfg *config.Config) uint64 {
-	return uint64(cfg.Retention.MinFreeMB) * diskspace.MiB //nolint:gosec // G115: validated >= 0
-}
-
-// storeDir is the directory holding the database (its filesystem is the
-// one the disk guard watches).
-func (h *handle) storeDir() string { return filepath.Dir(h.cfg.Store.Path) }
-
-// diskGuard discards the oldest raw data when the store's filesystem is
-// critically low (hourly), alerting the UI.
-func (h *handle) diskGuard() *diskguard.Guard {
-	dir := h.storeDir()
-	return &diskguard.Guard{
-		St:      h.st,
-		Space:   func() (uint64, uint64, error) { return diskspace.Free(dir) },
-		MinFree: minFreeBytes(h.cfg),
-		Now:     h.clk,
-		Alert: func(msg string) {
-			h.bus.PublishSystem(api.SystemEvent{Type: api.SystemAlert, Detail: msg})
-		},
-	}
-}
-
-// startStoreUpkeep starts the retention pass, converts an old database
-// to incremental vacuum (see enableVacuum), and installs the liveness
-// tracker and the settings-change hook (watchLiveness).
-func (h *handle) startStoreUpkeep() {
-	h.watchLiveness()
-	h.st.StartMaintenance(maintenanceInterval, store.MaintainConfig{
-		RawHours:        h.cfg.Retention.RawHours,
-		BucketDays:      h.cfg.Retention.BucketDays,
-		ChunkBytesHours: h.cfg.Retention.ChunkBytesHours,
-	})
-	h.enableVacuum()
-}
-
-// enableVacuum converts a database created before incremental
-// auto-vacuum, once, when the disk has room for the rewrite (so the disk
-// guard's discards give space back to the filesystem).
-func (h *handle) enableVacuum() {
-	free, _, err := diskspace.Free(h.storeDir())
-	if err != nil {
-		return
-	}
-	t0 := time.Now()
-	if ok, err := h.st.EnableIncrementalVacuum(free); err != nil {
-		slog.Warn("store: enabling incremental vacuum failed", "err", err)
-	} else if ok {
-		slog.Info("store: enabled incremental vacuum (one-time rewrite)", "took", time.Since(t0).Round(time.Millisecond))
-	}
-}
-
 // netExtra parses the configured extra CIDRs (validate() guarantees
 // the entries parse).
 func netExtra(cidrs []string) []netip.Prefix {
@@ -441,14 +281,6 @@ func netExtra(cidrs []string) []netip.Prefix {
 // startup log agree on (release traceability, D-018).
 func appVersion() string {
 	return fmt.Sprintf("%s-prox-%s", version, proxpin.Short())
-}
-
-func openStore(path string, o *runOpts) (*store.Store, error) {
-	open := o.storeOpen
-	if open == nil {
-		open = store.Open
-	}
-	return open(path, appVersion())
 }
 
 // tokenStoreOpen opens the token store and enforces the installer gate:
@@ -497,6 +329,7 @@ func (h *handle) buildService(p *prox.Prox) error {
 	h.fw = fwstore.New(filepath.Join(h.storeDir(), "firmware"), h.clk,
 		fwstore.WithDone(func(i fwstore.Info) { h.bus.PublishSystem(firmwareFileEvent(i)) }))
 	svc = framesvc.New(p.Ladder.Hooks, h.st, h.gw, h.posture, h.clk,
+		framesvc.WithAdmission(admitGated(net.InterfaceAddrs)),
 		framesvc.WithServePolicy(servePolicy{h: h}),
 		framesvc.WithCapture(h.capt.Chunk),
 		framesvc.WithObserver(h.svcObs), // publishes to the injector's slot via svc
@@ -585,6 +418,13 @@ func (h *handle) buildSim(cfg *config.Config) (*sim.Server, error) {
 		WebToken:     cfg.Sim.WebToken,
 		MinSoc:       cfg.Sim.MinSoc,
 		MinSocOnGrid: cfg.Sim.MinSocOnGrid,
+		// the API server is built after the sim: looked up per write
+		OverrideHeld: func() bool { return h.apiSrv != nil && h.apiSrv.OverrideHeld() },
+		Audit: func(summary string, res gateway.Result, err error) {
+			if h.apiSrv != nil {
+				h.apiSrv.AuditSim(summary, res, err)
+			}
+		},
 	}, h.st, h.gw, simAlert(h.bus), h.clk)
 }
 
@@ -611,6 +451,44 @@ func (h *handle) buildSched(cfg *config.Config) (*forward.Scheduler, error) {
 	})
 	s.OnWallClock(h.wallNow) // the inverter's time, never the host's zone
 	return s, nil
+}
+
+// svcInjector breaks the gateway → service cycle: the service holds the
+// gateway (the sole upstream path), the gateway holds this injector,
+// and the method dereferences the service slot once it is built. It
+// never calls back into the gateway (the gateway calls it under its
+// lock — a callback would deadlock).
+type svcInjector struct {
+	p **framesvc.Service
+}
+
+func (i *svcInjector) InjectS2C(connID string, raw []byte) error {
+	if i.p == nil || *i.p == nil {
+		return errors.New("gateway: service not ready")
+	}
+	return (*i.p).InjectS2C(connID, raw)
+}
+
+// scanOrigin marks a device scan's reads in the gateway.
+const scanOrigin = "device-scan"
+
+// attachCapture wires the prox capture registry to the store (per-
+// connection capture persistence, the plan's data path). Chunk byte
+// capture (trace contribution) is opt-in and must be set before any
+// stream opens — the registry decides per stream at Open (G2).
+func attachCapture(p *prox.Prox, st *store.Store, chunkBytesHours int) {
+	if chunkBytesHours > 0 {
+		p.Capture.EnableBytes()
+	}
+	st.AttachRegistry(p.Capture)
+}
+
+// installIdentityHint wires the captured cloud leaf identity onto local
+// sessions (tls.identity_hint). The selector always speaks; prox's live
+// mirror overrides it whenever an upstream observation exists.
+func installIdentityHint(p *prox.Prox, h *handle) {
+	p.SetLeafSelector(leafhint.New(p.Leaves,
+		func(kind, detail string) { h.st.RecordAudit(h.clk(), kind, detail) }, nil).Fn())
 }
 
 // buildProx builds the run-owned embedded prox (see proxConfig).
@@ -690,424 +568,6 @@ func (sp servePolicy) Decide(c *hooks.Conn) (framesvc.ServeMode, framesvc.ServeL
 	return sp.h.fwd.Decide(c)
 }
 
-// maintEmit is the maintenance machine's event sink: the transition
-// events (opened/extended/expired/closed) go to the bus as system
-// events, and a transition that changes the serve decision ends the
-// live session so it applies at once (windowReconnect). It runs under
-// the machine's lock: Reconnect only marks the session (it closes at
-// its next chunk), so the next Decide's Active() does not deadlock.
-func (h *handle) maintEmit(event, detail string) {
-	h.bus.PublishSystem(api.SystemEvent{Type: event, Detail: detail})
-	if h.svc == nil || h.fwd == nil {
-		return
-	}
-	mode, _, err := h.fwd.Get()
-	if err != nil {
-		return
-	}
-	if reason, ok := windowReconnect(event, mode); ok {
-		h.svc.Reconnect(reason)
-	}
-}
-
-// windowReconnect: whether a maintenance-window transition must end the
-// live session, and why. The serve decision is per connection and only
-// off mode serves locally (no cloud leg) — so in off, opening a window
-// must reconnect for the cloud to get its leg, and closing or expiry
-// must reconnect to take it away. telemetry_only / full sessions are
-// mirrored either way (the window acts per frame); a re-arm changes
-// nothing.
-func windowReconnect(event string, mode policy.ForwardMode) (string, bool) {
-	if mode != policy.ModeOff {
-		return "", false
-	}
-	switch event {
-	case forward.EventMaintenanceOpened:
-		return "maintenance window opened in off mode: reconnecting with a cloud leg", true
-	case forward.EventMaintenanceClosed, forward.EventMaintenanceExpired:
-		return "maintenance window " + strings.TrimPrefix(event, "maintenance-") + " in off mode: reconnecting without the cloud", true
-	}
-	return "", false
-}
-
-// ServeHTTP starts the REST server. It is split from Start so the
-// socket server can come up (or be driven in-process by tests) without
-// starting the clocked background loops, which stay in Start.
-func (h *handle) ServeHTTP() {
-	if a := h.cfg.Debug.PprofListen; a != "" && h.pprof == nil {
-		// a diagnostic: a bind failure is logged, never fatal
-		if srv, _, err := startPprof(a); err != nil {
-			slog.Warn("pprof: not started", "err", err)
-		} else {
-			h.pprof = srv
-		}
-	}
-	go func() {
-		if err := h.srv.Serve(h.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			fmt.Fprintln(os.Stderr, "http:", err)
-		}
-	}()
-}
-
-// Start runs the clocked background loops under ctx (the prox listener
-// — production only; the smoke drives the ladder directly — the
-// maintenance window's expiry loop, the scheduler, the sim websocket
-// push). Callers that need the HTTP server
-// call ServeHTTP separately.
-func (h *handle) Start(ctx context.Context) {
-	if h.fatal == nil {
-		h.fatal = make(chan error, 1)
-	}
-	if h.proxOwned {
-		run := runListener(h) // resolved now, not in the goroutine (the race detector: tests swap it)
-		go func() {
-			if err := superviseListener(ctx, run, func(detail string) {
-				h.st.RecordAudit(h.clk(), "bind", detail)
-			}); err != nil {
-				select {
-				case h.fatal <- err:
-				default:
-				}
-			}
-		}()
-	}
-	if h.proxOwned && h.svc != nil {
-		h.startPoller(ctx, h.svc.RunPoller)
-	}
-	if h.sched != nil {
-		go h.sched.Run(ctx)
-	}
-	go h.clockSync.Run(ctx)
-	go h.maint.Run(ctx)
-	go h.live.Run(ctx, livenessTick)
-	go h.diskGuard().Run(ctx)
-	if h.apiSrv != nil {
-		go h.apiSrv.RunOverrides(ctx)    // clears an ended schedule override (D-029)
-		go h.apiSrv.RunActiveMode(ctx)   // "Running now" follows a window's start / end
-		go h.apiSrv.RunCaptureSweep(ctx) // an expired window ends its recording without reads
-	}
-	h.startNotify(ctx)
-	h.startFirmware(ctx)
-	h.seedEnergy()
-	if h.upd != nil {
-		go h.upd.Run(ctx)
-	}
-	if h.sim != nil {
-		go h.sim.Start(ctx)
-	}
-}
-
-// startPoller runs the live-value poller on its own cancellable context
-// (Shutdown stops it explicitly: on the fatal path the root ctx is
-// still live when Shutdown runs).
-func (h *handle) startPoller(ctx context.Context, run func(context.Context)) {
-	pctx, cancel := context.WithCancel(ctx)
-	h.pollStop = cancel
-	h.pollDone = make(chan struct{})
-	go func() {
-		defer close(h.pollDone)
-		run(pctx)
-	}()
-}
-
-// stopPoller cancels the poller and waits for it to exit (no-op when
-// it never started; idempotent).
-func (h *handle) stopPoller() {
-	if h.pollStop == nil {
-		return
-	}
-	h.pollStop()
-	<-h.pollDone
-}
-
-// Shutdown drains in the order that protects the data path: the prox
-// first (no more cloud-channel flows once its listener is down), then
-// the HTTP server (in-flight requests), then the store (the last
-// writer). The store's host contract is quiesce-before-Close: every
-// finished stream's persistStream goroutine must have recorded its
-// rows before Close — Record* after Close panics (DEF-007, live 2026-
-// 11-15 10:54:32, systemctl stop with a live inverter session). The
-// prox's settle phase guarantees that once its Shutdown returns nil;
-// its error names the connections still in flight, on which the wait
-// would hang on live streams, so it is skipped then.
-// The scheduler and the sim exit on their own ctx.
-func (h *handle) Shutdown(ctx context.Context) error {
-	h.stopPoller() // a store writer: drained before anything closes
-	quiesced := !h.proxOwned
-	if h.proxOwned {
-		if err := h.prox.Shutdown(ctx); err != nil {
-			fmt.Fprintln(os.Stderr, "prox shutdown:", err)
-			quiesced = false
-		}
-	}
-	sctx, cancel := context.WithTimeout(ctx, httpShutdownTimeout)
-	defer cancel()
-	if err := h.srv.Shutdown(sctx); err != nil {
-		fmt.Fprintln(os.Stderr, "http shutdown:", err)
-	}
-	if h.pprof != nil {
-		_ = h.pprof.Shutdown(sctx)
-	}
-	if quiesced {
-		// All streams are finished (or there is no prox-owned drain),
-		// so the wait terminates.
-		h.st.WaitStreams()
-	}
-	if h.scanner != nil {
-		h.scanner.Close()
-	}
-	if h.svc != nil {
-		h.svc.Quiesce() // the bootstrap emitters: no store write after Close (DEF-008)
-	}
-	if h.tok != nil {
-		if err := h.tok.FlushUsage(); err != nil {
-			fmt.Fprintln(os.Stderr, "tokens: saving last-used times:", err)
-		}
-	}
-	h.soc.saves.Wait()  // the energy per percent: saved before the store closes
-	h.full.saves.Wait() // and a full charge that just ended
-	// the clean-stop marker: the next start knows this was no power cut
-	h.st.Flush()
-	if err := h.st.SetSetting(cleanStopKey, h.clk().UTC().Format(time.RFC3339)); err != nil {
-		fmt.Fprintln(os.Stderr, "clean-stop marker:", err)
-	}
-	return h.st.Close()
-}
-
-// svcInjector breaks the gateway → service cycle: the service holds the
-// gateway (the sole upstream path), the gateway holds this injector,
-// and the method dereferences the service slot once it is built. It
-// never calls back into the gateway (the gateway calls it under its
-// lock — a callback would deadlock).
-type svcInjector struct {
-	p **framesvc.Service
-}
-
-func (i *svcInjector) InjectS2C(connID string, raw []byte) error {
-	if i.p == nil || *i.p == nil {
-		return errors.New("gateway: service not ready")
-	}
-	return (*i.p).InjectS2C(connID, raw)
-}
-
-// ---------- the observer → bus adapters (the spec's SSE map) ----------
-
-// svcObs maps framesvc events onto the bus. It runs on the hook
-// goroutine: bus.Publish is the whole body — no gateway, no service, no
-// store queries that can stall the relay.
-func (h *handle) svcObs(ev framesvc.Event) {
-	switch ev.Kind {
-	// online/offline: the liveness tracker publishes the transitions (a
-	// session up and fresh telemetry — the same answer /state gives); a
-	// failed TLS needs nothing here: its session-down follows.
-	case framesvc.EventSessionUp:
-		h.live.SessionUp(ev.ConnID)
-	case framesvc.EventSessionDown:
-		h.live.SessionDown(ev.ConnID)
-	case framesvc.EventTelemetry:
-		h.live.Telemetry() // online (if it was not) before the sample
-		if gev, ok := h.grid.observe(ev.Tele.InvState, h.clk()); ok {
-			h.bus.PublishSystem(gev)
-		}
-		ts := ev.TS
-		if ts.IsZero() {
-			ts = h.clk()
-		}
-		est := h.socSample(ev.ConnID, ts, *ev.Tele)
-		h.bus.PublishSnapshot(api.SnapshotEvent{
-			TS: h.clk(),
-			Power: api.Power{
-				PVW: int(ev.Tele.Sol), GridW: int(ev.Tele.Grid),
-				LoadW: int(ev.Tele.Haus), AcPortW: int(ev.Tele.Acport),
-				BatteryW: int(ev.Tele.Batt), EpsW: int(ev.Tele.Eps),
-				Meter2W:       nullW(ev.Tele.Meter2),
-				LoadRegisterW: nullW(ev.Tele.HausReg),
-			},
-			SocPct:         int(ev.Tele.Soc),
-			SocEstimatePct: est,
-			BatteryState:   teleBatteryState(ev.Tele),
-			Energy:         h.snapshotEnergy(),
-		})
-	case framesvc.EventEnergy:
-		for _, f := range h.energy.observe(*ev.Energy, h.clk()) {
-			h.bus.PublishSystem(api.SystemEvent{Type: api.SystemCounterReset, Detail: f})
-		}
-	case framesvc.EventWrite:
-		h.publishConfig(api.SectionsOf(writtenAddrs(ev.PDU)))
-	case framesvc.EventFirmwareTask:
-		h.bus.PublishSystem(firmwareTaskEvent(ev))
-		h.saveFirmware(*ev.FwTask)
-	case framesvc.EventBMSSoc:
-		h.anchorSoc(ev.TS, socest.Snap{
-			DeciPct: ev.BMSSocDeciPct, In: ev.BMSChargeIn, Out: ev.BMSChargeOut, HasCounters: ev.BMSHasIn,
-		})
-		h.fullChargeSnap(ev)
-	}
-}
-
-// startFirmware runs the firmware files' downloads (D-035).
-func (h *handle) startFirmware(ctx context.Context) {
-	if h.fw != nil {
-		go h.fw.Run(ctx)
-	}
-}
-
-// saveFirmware queues a firmware task's file for the store (D-035;
-// the store's Run downloads it in the background). Whatever the task's
-// decision, nothing reaches the inverter from here.
-func (h *handle) saveFirmware(t frame.FwTask) {
-	if h.fw == nil {
-		return
-	}
-	h.fw.Enqueue(t)
-}
-
-// clockWriteDone drops the clock readings taken before a clock write
-// (the syncer's or POST /clock/set) once it ends — acked, or failed or
-// expired, as those may have landed: they describe the clock as it was.
-// The gateway runs one command at a time, so no clock read straddles it.
-func (h *handle) clockWriteDone(res gateway.Result) {
-	if res.Kind == gateway.KindClock && h.clockTrack != nil {
-		h.clockTrack.Written(h.clk())
-	}
-}
-
-// gwObs maps a command's terminal state onto the bus (acked → the
-// config event "confirmed register change — ours"; failed/expired → the
-// alert).
-func (h *handle) gwObs(res gateway.Result) {
-	h.clockWriteDone(res)
-	// Reads change no configuration (no config event); a failed poll is
-	// retried next tick (no alert — an outage must not storm the feed).
-	if res.Kind == gateway.KindRead &&
-		(res.Status == gateway.StatusAcked || res.Origin == gateway.OriginPoll) {
-		return
-	}
-	switch res.Status {
-	case gateway.StatusAcked:
-		if sec := commandSection(res.Kind); sec != "" {
-			h.publishConfig([]string{sec})
-		}
-	case gateway.StatusFailed, gateway.StatusExpired:
-		if res.Kind != gateway.KindRead {
-			// the write may have been sent (it counts): push the budget
-			h.publishConfig([]string{api.SectionWriteBudget})
-		}
-		detail := res.Detail
-		if detail == "" {
-			detail = string(res.Status)
-		}
-		h.bus.PublishSystem(api.SystemEvent{
-			Type:   api.SystemAlert,
-			Detail: fmt.Sprintf("command %s %s: %s", res.ID, res.Status, detail),
-		})
-	case gateway.StatusQueued, gateway.StatusInFlight:
-		// non-terminal: the observer fires exactly once, at terminal
-	}
-}
-
-// state builds the config event's full State snapshot ("" when the
-// build fails — the Changed list still names the register).
-func (h *handle) state() api.State {
-	info := api.ServerInfo{
-		BatteryCapacityWh: h.capacityWh(), Online: h.onlineFunc(), Energy: h.energy.energy, WriteBudget: h.writeBudget,
-	}
-	if h.set != nil { // the site zone: active_mode without a fresh clock reading
-		info.Settings = h.set
-	}
-	st, err := api.StateFor(h.st, h.fwd, h.clk, info)
-	if err != nil {
-		return api.State{TS: h.clk()}
-	}
-	return st
-}
-
-// watchLiveness builds the liveness tracker (its transitions are the
-// SSE connection events) and pushes settings the poll found changed
-// outside this app (the inverter's panel) as config events.
-func (h *handle) watchLiveness() {
-	h.live = liveness.New(api.OnlineWindow, h.clk, func(online bool) {
-		state := "offline"
-		if online {
-			state = "online"
-		}
-		h.bus.PublishConnection(api.ConnectionEvent{State: state})
-	})
-	h.st.OnRegisterReadChange(func(addrs []int) { h.publishConfig(api.SectionsOf(addrs)) })
-}
-
-// onlineFunc is the tracker's answer for /state (nil without a tracker:
-// a handle built without run, in tests).
-func (h *handle) onlineFunc() func() bool {
-	if h.live == nil {
-		return nil
-	}
-	return h.live.Online
-}
-
-// publishConfig sends the config event for the changed sections (none:
-// nothing the UI shows changed) with the full new state.
-func (h *handle) publishConfig(sections []string) {
-	if len(sections) == 0 {
-		return
-	}
-	h.bus.PublishConfig(api.ConfigEvent{Changed: sections, State: h.state()})
-}
-
-// writtenAddrs lists the registers a Modbus write PDU sets.
-func writtenAddrs(pdu []byte) []int {
-	m, err := frame.ParseModbus(pdu)
-	if err != nil {
-		return nil
-	}
-	n := max(m.Count, 1) // fn06: one register
-	out := make([]int, n)
-	for i := range out {
-		out[i] = m.Addr + i
-	}
-	return out
-}
-
-// commandSection names the state section a command kind confirms (the
-// spec's ConfigEvent.changed vocabulary).
-func commandSection(k gateway.CommandKind) string {
-	switch k {
-	case gateway.KindWorkMode:
-		return api.SectionWorkMode
-	case gateway.KindLimits, gateway.KindCurrentLimits, gateway.KindBatteryCurrents,
-		gateway.KindPowerLimit, gateway.KindPortLimits, gateway.KindEPSMode:
-		return api.SectionLimits
-	case gateway.KindMeterCompensation:
-		return api.SectionMeterCompensation
-	case gateway.KindSchedule:
-		return api.SectionSchedule
-	case gateway.KindRead, gateway.KindClock:
-		return "" // a read changes nothing; the clock is no state section
-	default:
-		return ""
-	}
-}
-
-// teleBatteryState maps the tele battery fields to the spec's state
-// vocabulary (the charge-state byte wins; the power sign is the
-// fallback, mirroring the store-side batteryState).
-func teleBatteryState(t *frame.Tele) string {
-	switch t.ChargeState {
-	case 0x04:
-		return "charging"
-	case 0x02:
-		return "idle"
-	}
-	switch {
-	case t.Batt > 0:
-		return "charging"
-	case t.Batt < 0:
-		return "discharging"
-	default:
-		return "idle"
-	}
-}
-
 // inverterPorts derives the tproxy port list from the inverter listen
 // address (the cloud channel is one port; the gate scopes to it).
 func inverterPorts(listen string) ([]int, error) {
@@ -1122,6 +582,22 @@ func inverterPorts(listen string) ([]int, error) {
 	}
 	return []int{n}, nil
 }
+
+// proxFor is the injected prox (tests), or one built from the config and
+// owned by this handle.
+func proxFor(cfg *config.Config, o *runOpts) (*prox.Prox, bool, error) {
+	if o.prox != nil {
+		return o.prox, false, nil
+	}
+	p, err := buildProx(cfg)
+	return p, err == nil, err
+}
+
+// certDirMode is the mode for the cert manifest directory (bootstrap).
+const certDirMode = 0o700
+
+// pemCertType is the PEM block type of an X.509 certificate.
+const pemCertType = "CERTIFICATE"
 
 // defaultLeafIP is the bootstrap leaf's iPAddress SAN (certgen requires
 // one). Only the CA half of the bootstrap output is used at runtime —
@@ -1278,106 +754,4 @@ func secondCertPEM(data []byte) ([]byte, bool) {
 			return pem.EncodeToMemory(second), true
 		}
 	}
-}
-
-// capacityWh is the configured usable pack energy (0 when the handle was
-// built without a config — the API falls back to the default).
-// proxFor is the injected prox (tests), or one built from the config and
-// owned by this handle.
-func proxFor(cfg *config.Config, o *runOpts) (*prox.Prox, bool, error) {
-	if o.prox != nil {
-		return o.prox, false, nil
-	}
-	p, err := buildProx(cfg)
-	return p, err == nil, err
-}
-
-// reconnectOnModeChange makes a forward-mode change apply at once: the
-// change is persisted, then the live session is ended so the inverter
-// reconnects under the new mode (the serve decision is per connection).
-func (h *handle) reconnectOnModeChange() {
-	if h.svc == nil || h.set == nil {
-		return
-	}
-	h.fwd.OnChange(func(m policy.ForwardMode, _ string) error {
-		err := h.set.Persist(settings.KeyForwardMode, string(m))
-		h.svc.Reconnect("forward mode changed to " + string(m) + ": reconnecting under it")
-		return err
-	})
-}
-
-// scanOrigin marks a device scan's reads in the gateway.
-const scanOrigin = "device-scan"
-
-// issueURL is where testers file a problem report: the release
-// repository's new-issue page ("" when no repository is known — a source
-// build without [update] repo).
-func issueURL(cfg *config.Config) string {
-	repo := cfg.Update.Repo
-	if repo == "" {
-		repo = releaseRepo
-	}
-	if repo == "" {
-		return ""
-	}
-	return "https://github.com/" + repo + "/issues/new"
-}
-
-// buildSettings loads the UI-settable settings over the config and the
-// forward-mode machine on the effective mode; a mode set in the UI is
-// persisted, so it survives restarts (F12).
-func buildSettings(st *store.Store, cfg *config.Config, clk func() time.Time) (*settings.Settings, *forward.State, error) {
-	set, err := settings.New(st, cfg, clk)
-	if err != nil {
-		return nil, nil, err
-	}
-	fwd := forward.New(st, clk, set.Get().ForwardMode)
-	fwd.OnChange(func(m policy.ForwardMode, _ string) error { return set.Persist(settings.KeyForwardMode, string(m)) })
-	// the write delay applies at once (owner, 2026-11-18: fragile storage)
-	st.SetWriteDelay(set.Get().WriteDelay)
-	set.OnChange(func(v settings.Values) { st.SetWriteDelay(v.WriteDelay) })
-	return set, fwd, nil
-}
-
-func (h *handle) capacityWh() int {
-	switch {
-	case h.set != nil:
-		return h.set.Get().CapacityWh
-	case h.cfg != nil:
-		return h.cfg.Battery.CapacityWh
-	}
-	return 0
-}
-
-// followBudgetSettings applies the write budget's burst and recharge
-// from the settings, now and on each change (an expert may tune them in
-// the UI; a change applies at once and is published like a write).
-func (h *handle) followBudgetSettings() {
-	if h.set == nil || h.gw == nil {
-		return
-	}
-	h.gw.SetBudgetRate(gateway.HourlyRate(h.set.Get().WriteBurst, h.set.Get().WriteRechargePerHour))
-	h.set.OnChange(func(v settings.Values) {
-		if h.gw.SetBudgetRate(gateway.HourlyRate(v.WriteBurst, v.WriteRechargePerHour)) {
-			h.publishConfig([]string{api.SectionWriteBudget})
-		}
-	})
-}
-
-// writeBudget is the gateway's budget for /state and config events.
-func (h *handle) writeBudget() map[string]api.WriteBudget {
-	if h.gw == nil {
-		return map[string]api.WriteBudget{}
-	}
-	return api.BudgetView(h.gw.Budget())
-}
-
-// nullW is a telemetry sample's optional reading as the API's value
-// (nil when the sample has none).
-func nullW(m *int32) *int {
-	if m == nil {
-		return nil
-	}
-	v := int(*m)
-	return &v
 }

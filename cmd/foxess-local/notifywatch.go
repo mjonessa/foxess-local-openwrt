@@ -202,13 +202,15 @@ func (h *handle) startNotify(ctx context.Context) {
 	if h.notifier == nil {
 		return
 	}
-	go h.notifier.Run(ctx)
+	h.loop(func() { h.notifier.Run(ctx) })
 	sub := h.bus.Subscribe() // before the announcement below
-	go func() {
+	h.loop(func() {
 		defer sub.Close()
 		watchNotices(ctx, sub.Events(), h.notifier.Notify)
-	}()
-	go watchGateStatus(ctx, gateStatusPath, func(e api.SystemEvent) { h.bus.PublishSystem(e) })
+	})
+	h.loop(func() {
+		watchGateStatus(ctx, gateStatusPath, func(e api.SystemEvent) { h.bus.PublishSystem(e) })
+	})
 	h.announceRestart()
 	h.announceGateFiles()
 	if h.upd == nil {

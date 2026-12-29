@@ -384,7 +384,7 @@ func (g *Gateway) expireLocked() {
 		if now.Sub(rt.enqAt) >= g.ttl {
 			rt.status = StatusExpired
 			close(rt.done)
-			g.stale = append(g.stale, rt)
+			g.addStaleLocked(rt)
 			g.fireLocked(rt)
 		} else {
 			kept = append(kept, rt)
@@ -400,7 +400,7 @@ func (g *Gateway) failCommandLocked(rt *rtCommand, detail string) {
 	if g.rt == rt {
 		g.rt = nil
 	}
-	g.stale = append(g.stale, rt)
+	g.addStaleLocked(rt)
 	g.fireLocked(rt)
 }
 

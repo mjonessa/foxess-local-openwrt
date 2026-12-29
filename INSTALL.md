@@ -57,7 +57,7 @@ inverter's address.
    minisign key (key ID `553C34FE26291351`):
 
    ```bash
-   minisign -Vm SHA256SUMS -P RWRREykm/jQ8VVPcIxLpOEKOVyXC6B4/XP6i9qdkHRbDVlOTlm8vcIb3
+   minisign -Vm SHA256SUMS -x SHA256SUMS.minisig -P RWRREykm/jQ8VVPcIxLpOEKOVyXC6B4/XP6i9qdkHRbDVlOTlm8vcIb3
    sha256sum -c --ignore-missing SHA256SUMS
    ```
 
@@ -73,6 +73,11 @@ inverter's address.
    forged one. Updates do not have this gap: the installed binary checks
    every new release against the key it already holds.
 
+   The installer repeats this check before it runs the binary, so keep all
+   four files in one directory. It refuses a download it cannot check
+   (`--allow-unsigned` is for a binary you built yourself), and always
+   refuses a bad signature or a wrong checksum.
+
 3. **Install** (replace the address with your inverter's):
 
    ```bash
@@ -80,7 +85,7 @@ inverter's address.
    ```
 
    The installer checks the requirements — offering to install a missing
-   `nftables`, `iproute2` or `conntrack` and to turn on IPv4 forwarding,
+   `nftables`, `iproute2`, `conntrack` or `minisign`,
    one yes/no each (`--fix` says yes in a script), and printing the fix
    for any firewall in the way — asks **what the FoxESS cloud may receive** —
    nothing, readings only, or everything as before (`--forward-mode`
@@ -244,8 +249,9 @@ Updates of the gate scripts or units (rare) come with a new
 `installer.sh`: re-run it — it keeps your config and token, and
 applies the new gate at once. The app tells you when one is due: a
 "Gate files" warning under System → Setup (and in `doctor`), and one
-notice, each saying what the new gate files change. Use the
-files of the release you are on (or newer): the installer refuses to put
+notice, each saying what the new gate files change. Download all four
+files as for a new install (the installer checks the signature before it
+runs anything), of the release you are on or newer: the installer refuses to put
 back an older version than the one installed (`--allow-downgrade` if you
 mean it).
 
@@ -317,6 +323,70 @@ location /foxess/ {
 The API is then at `/foxess/api/v1`, which is the base URL to give Home
 Assistant or other clients.
 
+## Backups
+
+`foxess-local backup FILE` writes one `.tar.gz` with a consistent copy of
+the database (history and the settings made in the web UI), the tokens,
+the certificates and `config.toml`. The service can keep running.
+
+**The file is a secret.** It holds private keys and is not encrypted: keep
+it where only you can read it. Copy it to another machine too, or it goes
+with the SD card.
+
+```bash
+sudo install -d -m 0700 -o foxess -g foxess /var/backups/foxess-local
+sudo -u foxess /var/lib/foxess-local/bin/foxess-local backup \
+  /var/backups/foxess-local/$(date +%F-%H%M).tar.gz
+```
+
+It never overwrites a file. For a daily backup that keeps the last 14,
+create `/etc/systemd/system/foxess-local-backup.service`:
+
+```ini
+[Unit]
+Description=Back up foxess-local
+
+[Service]
+Type=oneshot
+User=foxess
+ExecStart=/bin/sh -c 'exec /var/lib/foxess-local/bin/foxess-local backup /var/backups/foxess-local/$$(date +%%F-%%H%%M).tar.gz'
+ExecStartPost=/bin/sh -c 'ls -1t /var/backups/foxess-local/*.tar.gz | tail -n +15 | xargs -r rm --'
+```
+
+and `/etc/systemd/system/foxess-local-backup.timer`:
+
+```ini
+[Unit]
+Description=Daily foxess-local backup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+then `sudo systemctl daemon-reload && sudo systemctl enable --now
+foxess-local-backup.timer`.
+
+**To restore**, on the same machine or on a new one after a normal
+install:
+
+```bash
+sudo systemctl stop foxess-local
+sudo -u foxess /var/lib/foxess-local/bin/foxess-local restore -force FILE
+sudo systemctl start foxess-local
+```
+
+The archive must be readable by the `foxess` user. It is checked in full
+first, and the restore replaces everything or nothing. `-force` lets it
+replace existing data (a new install already has a token): each replaced
+file stays beside the new one as `….before-restore-<time>`; delete those
+once you are satisfied. The tokens are then the backed-up ones. Your
+current `config.toml` is never changed: the backed-up one is written next
+to it, or in `/var/lib/foxess-local`, as `config.toml.restored-<time>`.
+
 ## Uninstall
 
 ```bash
@@ -358,10 +428,12 @@ neither filtered nor served.
   A `full-read-only` token reads everything an installer can (messages,
   tokens, register reads) and changes nothing: for an assistant or a
   support session.
-- Without a token, visitors see the dashboard only — no other pages, no
-  settings. `[access] public_all_pages = true` lets them view (never
-  change) the other pages too; `public_read_only = false` requires a token
-  for everything.
+- A new install shows nothing without a token (`[access]
+  public_read_only = false`; installs from before v0.12 keep their
+  setting). With `true`, or System → Access, visitors without a token see
+  the dashboard only — no other pages, no settings, no serial number;
+  `public_all_pages = true` lets them view (never change) the other pages
+  too.
 
 ## Other inverter models
 

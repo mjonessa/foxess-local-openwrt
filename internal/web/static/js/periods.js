@@ -1,3 +1,4 @@
+// @ts-check
 // The diagnostics period choices (issue #1): what a period can hold
 // depends on the retention. Messages (frames) are kept retention.raw_hours
 // after their connection closed; events are kept longer.

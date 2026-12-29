@@ -17,7 +17,7 @@
 #                        installer (skipped when already installed: an
 #                        installed copy updates itself)
 #   --appliance          prepare an appliance stick for someone else
-#                        (D-031): foxess-local without an inverter, the
+#                        (D-038): foxess-local without an inverter, the
 #                        setup wizard, the stick's hotspot name and
 #                        password, and its label (~/foxess-label/);
 #                        ModemManager masked, the IMEI checked
@@ -50,7 +50,8 @@
 #   4. journald capped at 48 MB on flash
 #   5. Wi-Fi power saving off on the client connection: the inverter's
 #      traffic arrives over it
-#   6. IPv4 forwarding on (the inverter's NTP passes through the gate)
+#   6. IPv4 forwarding on (needed only if gate.env opts the inverter's
+#      NTP in, ALLOW_NTP=1)
 #   7. TPROXY: the stock kernel has no TPROXY support, which the gate
 #      needs. The modules are built here, on the stick, from the
 #      kernel.org source of the running kernel's version (checksum
@@ -500,7 +501,7 @@ fetch_release() {
 		done
 	fi
 	if [ -f "$REL/SHA256SUMS.minisig" ]; then
-		minisign -Vqm "$REL/SHA256SUMS" -P "$RELEASE_KEY" || die "SHA256SUMS: bad signature — do not install; report it"
+		minisign -Vqm "$REL/SHA256SUMS" -x "$REL/SHA256SUMS.minisig" -P "$RELEASE_KEY" || die "SHA256SUMS: bad signature — do not install; report it"
 	elif [ -n "$ALLOW_UNSIGNED" ]; then
 		warn "no signature: unverified development files (--allow-unsigned); never for a real stick"
 	else
@@ -523,11 +524,16 @@ drop_release() {
 }
 
 # ---- 11. foxess-local ----
+# app_version: the installed app's version. Its own user owns the binary,
+# so it never runs as root.
+app_version() {
+	runuser -u foxess -- /var/lib/foxess-local/bin/foxess-local version 2>/dev/null || echo "version unknown"
+}
 step_install() {
 	[ -n "$INVERTER_IP" ] || return 0
 	local bin=/var/lib/foxess-local/bin/foxess-local
 	if [ -x "$bin" ]; then
-		ok "foxess-local installed ($("$bin" version 2>/dev/null || echo "version unknown")); it updates itself"
+		ok "foxess-local installed ($(app_version)); it updates itself"
 		return
 	fi
 	if [ -n "$CHECK" ]; then
@@ -537,16 +543,17 @@ step_install() {
 	fetch_release installer.sh foxess-local_linux_arm64
 	changed "verified $("$REL/foxess-local_linux_arm64" version) (key $RELEASE_KEY)"
 	local args=(install --inverter-ip "$INVERTER_IP" --fix)
+	[ -z "$ALLOW_UNSIGNED" ] || args+=(--allow-unsigned)
 	[ -z "$FORWARD_MODE" ] || args+=(--forward-mode "$FORWARD_MODE")
 	bash "$REL/installer.sh" "${args[@]}"
 	drop_release
 }
 
-# ---- 12. the appliance (D-031) ----
+# ---- 12. the appliance (D-038) ----
 WIZARD_DIR=/usr/local/lib/foxess-wizard
 WIZARD="$WIZARD_DIR/foxess-wizard"
 WIZARD_ID=/etc/foxess-wizard/hotspot.env
-WIZARD_UNIT='# provision-openstick.sh --appliance: the OpenStick setup wizard (D-031)
+WIZARD_UNIT='# provision-openstick.sh --appliance: the OpenStick setup wizard (D-038)
 [Unit]
 Description=foxess OpenStick setup wizard
 Wants=NetworkManager.service
@@ -601,9 +608,10 @@ step_appliance() {
 	fi
 	# foxess-local, waiting for an inverter address (the wizard sets it)
 	if [ -x /var/lib/foxess-local/bin/foxess-local ]; then
-		ok "foxess-local installed ($(/var/lib/foxess-local/bin/foxess-local version 2>/dev/null || echo "version unknown"))"
+		ok "foxess-local installed ($(app_version))"
 	elif [ -z "$CHECK" ]; then
 		local args=(install --no-inverter --fix)
+		[ -z "$ALLOW_UNSIGNED" ] || args+=(--allow-unsigned)
 		[ -z "$FORWARD_MODE" ] || args+=(--forward-mode "$FORWARD_MODE")
 		bash "$REL/installer.sh" "${args[@]}"
 		changed "foxess-local installed, without an inverter"
@@ -687,7 +695,7 @@ default_password_accounts() {
 seal() {
 	local u newpw="" uuids
 	[ -x "$WIZARD" ] && [ -f "$WIZARD_ID" ] || die "--seal: this stick is not an appliance yet (run --appliance first)"
-	say "sealing (D-031)"
+	say "sealing (D-038)"
 	KEYS_ONLY=1
 	step_ssh
 	for u in $(default_password_accounts); do

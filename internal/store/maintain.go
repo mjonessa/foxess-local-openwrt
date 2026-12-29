@@ -8,8 +8,9 @@ import (
 
 // MaintainConfig is the retention policy (config [retention]).
 type MaintainConfig struct {
-	RawHours   int // dense raw window (connection close -> reap)
+	RawHours   int // dense raw window, by row timestamp (open sessions too)
 	BucketDays int // 15-minute rollup horizon
+	AuditDays  int // audit_events horizon; 0 = keep forever
 	// ChunkBytesHours is the chunk payload byte window, measured from
 	// connection close; 0 = off (byte capture is a development /
 	// trace-contribution opt-in, never a default).
@@ -25,6 +26,7 @@ type MaintainReport struct {
 	DeletedFrames  int
 	DeletedRaw     int // telemetry rows
 	DeletedBuckets int
+	DeletedAudit   int
 }
 
 // Maintain runs one pass: roll up completed buckets, clear chunk payload
@@ -52,19 +54,11 @@ func (s *Store) Maintain(cfg MaintainConfig) (MaintainReport, error) {
 		}
 	}
 
-	// Finished connections (and all their child rows) at the raw window,
-	// clamped by the rollup watermark: never delete a connection whose
-	// data the rollup has not fully covered, and never delete anything
-	// while no buckets exist (watermark 0 — un-rolled data is the only
-	// copy).
-	if wm, err := s.lastBucket(); err != nil {
+	if err := s.reapRaw(&rep, now.Add(-time.Duration(cfg.RawHours)*time.Hour)); err != nil {
 		return rep, err
-	} else if wm > 0 {
-		cutoff := now.Add(-time.Duration(cfg.RawHours) * time.Hour)
-		if wmEnd := time.Unix(wm, 0).UTC().Add(bucketLen); wmEnd.Before(cutoff) {
-			cutoff = wmEnd // delete only what the watermark has fully covered
-		}
-		if rep.DeletedConns, rep.DeletedChunks, rep.DeletedFrames, rep.DeletedRaw, err = s.reapFinished(encTS(cutoff)); err != nil {
+	}
+	if cfg.AuditDays > 0 {
+		if rep.DeletedAudit, err = s.deleteBatched(discardAuditSQL, encTS(now.Add(-time.Duration(cfg.AuditDays)*24*time.Hour))); err != nil {
 			return rep, err
 		}
 	}
@@ -72,6 +66,30 @@ func (s *Store) Maintain(cfg MaintainConfig) (MaintainReport, error) {
 		return rep, err
 	}
 	return rep, nil
+}
+
+// reapRaw deletes the raw rows older than cutoff, those of sessions
+// still open included, then the finished connections closed before it.
+// What the rollup has not covered is the only copy and stays.
+func (s *Store) reapRaw(rep *MaintainReport, cutoff time.Time) error {
+	raw, err := s.deleteRaw(cutoff, reapFramesSQL, reapChunksSQL)
+	rep.DeletedFrames, rep.DeletedChunks, rep.DeletedRaw = raw.Frames, raw.Chunks, raw.Telemetry
+	if err != nil {
+		return err
+	}
+	wm, err := s.lastBucket()
+	if err != nil || wm == 0 {
+		return err
+	}
+	if wmEnd := time.Unix(wm, 0).UTC().Add(bucketLen); wmEnd.Before(cutoff) {
+		cutoff = wmEnd
+	}
+	conns, chunks, frames, tele, err := s.reapFinished(encTS(cutoff))
+	rep.DeletedConns = conns
+	rep.DeletedChunks += chunks
+	rep.DeletedFrames += frames
+	rep.DeletedRaw += tele
+	return err
 }
 
 // nullChunkBytes clears the captured payload bytes of finished
@@ -119,12 +137,12 @@ func (s *Store) StartMaintenance(interval time.Duration, cfg MaintainConfig) {
 			}
 			if rep, err := s.Maintain(cfg); err != nil {
 				slog.Error("store: maintenance pass failed", "err", err)
-			} else if rep.DeletedConns+rep.DeletedChunks+rep.DeletedFrames+rep.DeletedRaw+rep.DeletedBuckets+rep.NulledBytes > 0 {
+			} else if rep.DeletedConns+rep.DeletedChunks+rep.DeletedFrames+rep.DeletedRaw+rep.DeletedBuckets+rep.DeletedAudit+rep.NulledBytes > 0 {
 				slog.Info("store: maintenance pass",
 					"rolled", rep.Rolled, "nulled_bytes", rep.NulledBytes,
 					"conns", rep.DeletedConns, "chunks", rep.DeletedChunks,
 					"frames", rep.DeletedFrames, "raw", rep.DeletedRaw,
-					"buckets", rep.DeletedBuckets)
+					"buckets", rep.DeletedBuckets, "audit", rep.DeletedAudit)
 			}
 		}
 	})

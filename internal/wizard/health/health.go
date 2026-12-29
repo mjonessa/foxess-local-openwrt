@@ -1,4 +1,4 @@
-// Package health is the wizard's view of foxess-local (design D-031,
+// Package health is the wizard's view of foxess-local (design D-038,
 // "Triggers for degraded"): is the process answering, is its unit
 // failed, and does /readyz see the inverter. It reads the tokenless
 // views only: the wizard holds no foxess-local token.

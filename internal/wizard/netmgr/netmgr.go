@@ -1,5 +1,5 @@
 // Package netmgr is the wizard's view of the stick's one radio, through
-// NetworkManager (design D-031): scan, join the home network, raise and
+// NetworkManager (design D-038): scan, join the home network, raise and
 // drop the hotspot, and report which role is active.
 //
 // Secrets never go on a command line, where every local account could

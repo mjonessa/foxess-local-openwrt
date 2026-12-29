@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -191,6 +192,21 @@ func def007Quiesce(t *testing.T, fs []def007Flow) {
 // quiesce the data flows → Shutdown while the holdouts are still open →
 // cancel). It returns the round's run-ctx cancel and store so the test
 // can track both for cleanup.
+// requireStoreNotClosed fails if the store closes while the holdouts
+// are still open (the DEF-007 fix undone); otherwise the holdouts may
+// be closed and their streams persist before Close.
+func requireStoreNotClosed(t *testing.T, closing <-chan struct{}) {
+	t.Helper()
+	for range 200000 {
+		select {
+		case <-closing:
+			t.Fatal("Shutdown closed the store before WaitStreams covered the holdouts")
+		default:
+			runtime.Gosched()
+		}
+	}
+}
+
 func def007Round(t *testing.T, cfg *config.Config, pcfg *pconfig.Config, src, dst *net.TCPAddr) (context.CancelFunc, *store.Store) {
 	t.Helper()
 	// A fresh prox per round — the production shape is one prox per
@@ -215,7 +231,6 @@ func def007Round(t *testing.T, cfg *config.Config, pcfg *pconfig.Config, src, ds
 	for i := range nData + 2 {
 		flows = append(flows, def007Dial(t, p, src, dst, i < nData))
 	}
-	time.Sleep(100 * time.Millisecond) // the telemetry bytes reach the capture
 
 	// The data flows end before the shutdown (the production-settle
 	// equivalent); the holdouts stay open.
@@ -227,13 +242,22 @@ func def007Round(t *testing.T, cfg *config.Config, pcfg *pconfig.Config, src, ds
 	// end — and their persistStreams record — after the pre-fix Close:
 	// pre-fix that panics (the live 10:54:32 signature) and the test
 	// binary dies; the post-fix wait covers it deterministically.
+	waiting := make(chan struct{})
+	h.waitStreamsHook = func() { close(waiting) }
+	closing := make(chan struct{})
+	h.storeClosingHook = func() { close(closing) }
 	shutdownErr := make(chan error, 1)
 	go func() {
 		dctx, dcancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer dcancel()
 		shutdownErr <- h.Shutdown(dctx)
 	}()
-	time.Sleep(100 * time.Millisecond) // the pre-fix Close is done; the post-fix wait is live
+	select {
+	case <-waiting:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("Shutdown did not reach WaitStreams")
+	}
+	requireStoreNotClosed(t, closing)
 	for i := nData; i < len(flows); i++ {
 		_ = flows[i].tc.Close()
 	}

@@ -20,6 +20,90 @@ version; anything else bumps the patch version.
 
 ## [Unreleased]
 
+### Added
+
+- `foxess-local backup` and `foxess-local restore`: the database,
+  tokens, certificates, settings and config in one file. A backup runs
+  while the service does; a restore checks the file first and replaces
+  everything or nothing. INSTALL.md shows a daily timer.
+- `[retention] audit_days` (default 365): activity log entries older
+  than this are deleted. 0 keeps them for ever, as before.
+
+### Changed
+
+- New installs need a token to read anything (`[access]
+  public_read_only = false`). Existing installs keep their setting.
+- The inverter's serial number needs a token, on the API and on the
+  live event stream. Home Assistant's foxess-control integration uses
+  it to recognise the inverter: give the integration a token.
+  Assistants connected over MCP never get it.
+- The installer checks the release's signature before it runs the
+  binary, so `SHA256SUMS` and `SHA256SUMS.minisig` must be next to it.
+  `--allow-unsigned` is for a binary you built yourself.
+- Live update streams are shared out: one device can no longer use up
+  every stream and lock out Home Assistant or your browser.
+- Updated libraries: SQLite (3.46 to a current version), TOML.
+- The gate no longer lets the inverter reach time servers (NTP) or this
+  machine's DNS resolver. The inverter needs neither, and each was a way
+  out of the gate. `ALLOW_NTP=1` or `ALLOW_DNS=1` in
+  `/etc/foxess-local/gate.env` brings one back. Existing installs get
+  this, and the gate rule below, by re-running the installer: the app
+  shows a "Gate files" warning until then.
+- The readiness line and `doctor` warn when the gate knows the inverter
+  by its address only (no MAC address): it then does not follow a
+  changed address and does not filter IPv6.
+
+- `[retention] raw_hours` counts from each record, not from the end of
+  its connection: a connection that stays up for weeks no longer keeps
+  all its raw data.
+
+### Fixed
+
+- A full or failing disk no longer loses what was waiting to be written.
+  Records wait in memory (up to 10,000) and are written once there is
+  room, and old raw data is discarded at once instead of within the
+  hour. One bad record no longer takes the rest of its batch with it.
+- Energy in the history uses the real time between samples. It assumed 5
+  seconds, but a poll takes longer, so it read too low. Only new history
+  is affected.
+- Stopping the service saves the last records of a connection that was
+  still open.
+- A malformed answer from the inverter can no longer crash the app. A
+  fault while handling a frame now ends that connection, which comes
+  back by itself, and is in the activity log.
+- The command that checks a download works with minisign 2, which looks
+  for the signature under another name.
+- Stopping the service now ends its background work and running
+  commands before the database closes: a stop at the wrong moment could
+  crash instead.
+- The service restarts by itself when its web server stops or when it is
+  stuck. Before, it could stay up without answering. The second needs
+  one installer re-run, for the updated service file.
+- Memory no longer grows with every closed connection and every failed
+  poll. Failed commands stay listed, the newest 256 of them. The
+  service is also limited to 60% of the machine's memory.
+
+### Security
+
+- The installer no longer runs the installed app as root to read its
+  version. The app's own user can change that file, so a compromised app
+  could have gained root at the next installer run.
+- A problem report no longer contains token names, real dates, or IPv6
+  and MAC addresses in its event list.
+- The cloud simulator (off by default) gives out its web token only to
+  callers with the API key. Its writes are in the activity log, and are
+  refused while a schedule override is active.
+- Another device on your network can no longer pose as the inverter by
+  connecting to the inverter port (14431) on this machine. It could take
+  over the session, receive every command and feed in false readings.
+  The app refuses connections that did not come through the gate, and
+  the gate drops them.
+- `full` mode checks the exact shape of each cloud frame, not only how
+  it starts. A firmware push whose identifier looked like a settings
+  write could pass without a maintenance window.
+- Frames the policy blocks no longer influence how this app addresses
+  its own writes to the inverter.
+
 ## [v0.11.0] - 2026-12-27
 
 ### Added

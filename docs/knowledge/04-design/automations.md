@@ -84,7 +84,7 @@ power. foxess-local places and clears the window:
   parameter blocks would no longer match their windows;
 - an inverter window longer than the lease, ended early by foxess-local:
   if foxess-local stops, the inverter would run on to the long end.
-**Traces**: `internal/api::TestPlanOverride`, `TestScheduleOverrideStart`,
+**Traces**: `internal/schedule::TestPlanOverride`, `TestScheduleOverrideStart`,
 `TestScheduleOverrideRenew`, `TestScheduleOverrideDelete`,
 `TestScheduleOverrideExpiry`, `TestScheduleOverrideOwnerChanged`,
 `TestScheduleOverrideRefusals`, `TestRunOverridesExpiry` (synctest);
@@ -201,8 +201,7 @@ apart from the inverter's own (41023). foxess-local showed it read-only.
 **Rejected**: changing the inverter's export limit (41023) for the
 window: it is the site's legal limit (here 5 kW), and a foxess-local or
 sidecar that stops would leave it changed.
-**Traces**: `internal/gateway::TestValidateScheduleExportLimit`,
-`TestScheduleReadsGroupParams`, `TestScheduleWritesExportLimit`,
+**Traces**: `internal/gateway::TestScheduleReadsGroupParams`, `TestScheduleWritesExportLimit`,
 `TestScheduleExportLimitHeldOrMissing`; `internal/api::TestPutScheduleExportLimit`,
 `TestPutScheduleExportLimitBounds`, `TestScheduleOverrideSelfUseExport`,
 `TestScheduleOverrideNoStaleLimit`, `TestScheduleOverrideSelfUseNeedsLimit`.

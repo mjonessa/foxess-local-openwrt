@@ -9,12 +9,16 @@ import (
 // AttachRegistry wires the capture registry: every connection record
 // gets one persistStream goroutine that blocks on the stream's Wait and
 // then persists the connections row (with the evicted-chunk count) and
-// all retained chunk rows in stream order. Registry eviction
-// (Registry.Evict) stays with the caller — the store runs no timer.
+// all retained chunk rows in stream order. The registry then forgets the
+// stream: an embedded prox (no DataRoot) never evicts one itself.
 func (s *Store) AttachRegistry(reg *capture.Registry) {
 	reg.OnConnection(func(st *capture.Stream) {
-		s.streamWG.Add(1)
-		go s.persistStream(st)
+		s.streamWG.Go(func() {
+			s.persistStream(st)
+			// finished streams only; one whose rows are still being
+			// queued is held by its own goroutine
+			reg.Evict(st.Info().Closed, 0)
+		})
 	})
 }
 
@@ -24,7 +28,6 @@ func (s *Store) AttachRegistry(reg *capture.Registry) {
 // force-closed (2026-11-18 23:37:20, "RecordChunk after Close"). Holding
 // persistMu keeps Close from landing between the rows.
 func (s *Store) persistStream(st *capture.Stream) {
-	defer s.streamWG.Done()
 	<-st.Wait()
 	info := st.Info()
 	s.persistMu.RLock()
@@ -40,16 +43,20 @@ func (s *Store) persistStream(st *capture.Stream) {
 	for _, c := range st.Chunks() {
 		s.recordChunk(c, info.ID)
 	}
+	s.mu.Lock()
+	delete(s.chunkSeq, info.ID)
+	s.mu.Unlock()
 }
 
 // WaitStreams blocks until every persistStream has completed — i.e. every
 // finished stream's connections row and chunk rows are enqueued. The host
 // calls it after quiescing the registry (all flows ended) and before
 // Close: Close itself does not wait, because a still-open stream keeps
-// its persistStream until the registry evicts it (eviction is the
-// caller's job — see AttachRegistry), and Close must never block on a
+// its persistStream until it finishes, and Close must never block on a
 // live stream.
 func (s *Store) WaitStreams() {
-	s.checkOpen("WaitStreams")
+	if !s.checkOpen("WaitStreams") {
+		return
+	}
 	s.streamWG.Wait()
 }

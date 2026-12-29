@@ -1,7 +1,7 @@
 ---
 project: foxesslocal
 level: 7
-last_verified: 2026-11-16
+last_verified: 2026-12-29
 traces_up: [01-vision.md, 02-constraints.md, 03-architecture.md]
 traces_down: []
 ---
@@ -10,18 +10,6 @@ traces_down: []
 Tree-level gaps that are not yet invariant-shaped. Graduation targets: C-NNN, new P-NNN, or OQ-*.
 
 ## Open
-
-### DEF-001: No gateway self-health or alerting
-**Category**: missing-feature-area
-**Statement** (reclassified 2026-11-13, owner): the owned failure mode is **no inverter data** at the frame service — "if no data has been received from the inverter in the last 15 s, something is wrong." That one symptom subsumes: gate rules failed to apply (no tproxy — the app receives no packets, the inverter is unfiltered to the real cloud), the inverter no longer routing via the gateway host at all (config drift — invisible to the gate's own detector), inverter-down, and a zombie session (established, silent). App/the gateway host fully down stays the coarse HA-staleness case (systemd `Restart=always` re-lands the app in seconds; in all of these the inverter's isolation from the cloud is the safe state — the plant runs locally). The owner-facing signal is the app's own freshness: `State.online` is server-computed data freshness (data within 15 s), not session state (contract change 2026-11-13 in `api/openapi.yaml`); the web UI (final stage) must reflect it as a persistent stale indicator; HA sees it via the `connection` event and `inverter_offline` 503s. The gate trio (DEF-003) is the operational self-repair layer + journal record, not the owner alarm.
-**Why it matters**: P-004 (nothing to babysit) — staleness must be unambiguous in the product the owner already watches, not in a journal they would have to go read; and data freshness is the only signal that catches the inverter drifting off the gateway host.
-**Graduation path**: contract landed 2026-11-13 (`State.online` redefined server-computed at the 15 s threshold; `connection` fires on liveness transitions; `inverter_offline` = no data within 15 s). Implementation = plan 2 frame-service stage (freshness from the 5 s telemetry, never the ~293 s bursts; `synctest` per C-004) + web-UI stage. Promote to C-NNN ("no inverter data for >15 s ⇒ the API and web UI indicate staleness unambiguously") on owner ratification. The N-minute push-channel option is retired: the product surface (API + UI + HA via SSE) is the notification.
-**Progress (2026-11-14)**: implemented end-to-end — `State.online` is server-computed from the 15 s telemetry freshness (internal/api/handlers_state.go, never the ~293 s bursts), SSE `connection` fires on liveness transitions, and the web-UI badge reflects it (internal/web). What remains is the C-NNN promotion above.
-**Regression (2026-11-16, cutover log §3.8/§3.9)**: the implementation keys freshness on the 150 B telemetry (`TeleTS`, internal/api/handlers_state.go), and that stream is **absent under the current cloud handshake** (profile §4 note — none since 11-11, none in any foxess-local session). Live, `online` is permanently false while the session is healthy (30 s keepalives, ~5 min bursts), so the signal is currently useless. Fix options: base freshness on the newest inverter frame of any kind with a window matched to the 30 s keepalive, and/or restore a live telemetry source (the post-1b goal: local Modbus polling). Not "implemented end-to-end" until one lands.
-**Fix (2026-11-16, live-verified 15:05 AEDT — cutover log §3.10)**: the live-value poller (framesvc, KH_PRE133 registers every 5 s — profile §5) records ordinary telemetry rows, so the unchanged `TeleTS` freshness rule has a live source again in every uplink form; a dead session stops the polls and `online` goes false within 15 s as designed.
-**Status**: open (fixed and live-verified; awaiting C-NNN ratification)
-**Blocked on**: owner ratification of the C-NNN promotion
-**Discovered**: 2026-11-02, init
 
 ### DEF-002: Telemetry fidelity is not measurable
 **Category**: mission-success
@@ -33,27 +21,6 @@ Tree-level gaps that are not yet invariant-shaped. Graduation targets: C-NNN, ne
 **Note (2026-11-16)**: the field set must be defined per uplink form — the 150 B telemetry class is absent under the current cloud handshake (profile §4 note), so a fidelity gate over it would fail vacuously or forever; the live classes today are keepalive + the snapshot series (+ Modbus read responses once the app polls).
 **Discovered**: 2026-11-02, init
 
-### DEF-003: Gate rule persistence and monitoring
-**Category**: missing-feature-area
-**Statement**: the gate's default-deny rules are host-level state on the gateway host. If the gateway host reboots (or the rules are otherwise lost) and the rule set is not re-applied, the inverter's egress silently reverts to **default-allow** — it reaches the real cloud unfiltered: a C-007 violation with no visible signal to the owner from the local side.
-**Why it matters**: P-001 — the airtightness of "no uncontrolled channel" (C-007) depends on the rule set being live at all times; rule loss silently reopens exactly the channel the gate exists to close.
-**Graduation path**: plan 2's resilience/ops design — a persisted rule set (nftables file + boot/restart re-apply, or container-managed rules) plus a detector for "inverter flow to a non-local destination". Promote to a C-007 extension or runbook gate when the owner commits to it.
-**Status**: open (drill passed; awaiting promotion)
-**Progress (2026-11-14)**: stage 1a is live on the gateway host — the `deploy/` set (`gate.nft` + `apply-gate.sh` + `check-gate.sh`, verified end-to-end in a disposable namespace before deploy) is up: default-deny + tproxy 14431 scoped to the inverter src IP, with `foxess-gate.service` (boot re-apply) and the `foxess-gate-check` timer + `RULE-LOSS` journal detector armed; role clarified by the DEF-001 reclassification — operational self-repair, not the owner-facing alarm (that is data freshness). Remaining: the reboot drill proving the boot re-apply (runbook 1a.2); the 1b data-path swap is done (2026-11-15/16, foxess-local on 14431).
-**Re-check (2026-12-22, OpenStick journal)**: the reboot drill has run itself three times — power cuts on 2026-11-25, 2026-12-03 and 2026-12-21 — and the boot re-apply failed each time. Each unclean-restart notice was followed 5–7 min later by a gate-rule-loss notice: the 5-minute check, not `foxess-gate.service`, brought the gate back. Traced on the 2026-12-21 boot (the older boots are past the journal): DEF-012. The fail-closed half held: `foxess_gate_boot` was in place throughout, so the inverter was blocked, not unfiltered.
-**Reboot drill (2026-12-22, OpenStick, v0.11.0-rc.1)**: passed. The boot re-apply loaded the gate at 7.4 s, before the network had an address; `foxess-gate.service` succeeded and the first 5-minute check found the rules in place (DEF-012 has the timeline). Both halves of the graduation path are live: a persisted rule set re-applied at boot (with the boot-time drop before it), and the 5-minute detector for rule loss and off-allowlist inverter flows.
-**Blocked on**: the owner's decision to promote it (a C-007 extension or a runbook gate)
-**Discovered**: 2026-11-04, update workflow
-
-### DEF-008: Delayed bootstrap trio cannot be quiesced before store close
-**Category**: other
-**Statement** (discovered 2026-11-15 during DEF-007): the delayed bootstrap trio is a producer that cannot be quiesced before store close — if a 2a registration lands within trioDelay (~4 s) of shutdown, `emitTrio` fires after `st.Close()`: the write fails (conn force-closed) → `RecordAudit after Close` → panic on stop (same class as DEF-007, not covered by `WaitStreams` — it is not a persistStream).
-**Why it matters**: P-004/P-005 — a panic at stop corrupts the graceful-shutdown path (systemd restart cycle) in exactly the race window (registration within ~4 s of stop) that a restart-during-registration creates.
-**Graduation path**: cancel the trio timer's ctx in `handle.Shutdown` before `st.Close()`, with a deterministic red test (registration armed within trioDelay of shutdown). DEF-007's test deliberately never arms a trio (telemetry frames, no 2a registration) because of this race. Deferred — do not fix mid-cutover (2026-11-15 owner decision).
-**Narrowed (2026-11-16)**: the cancellable injection waits (`waitGap` selects on `fl.hc.Done()`) now exit emitters on flow close; the residual is the waitGap-true → `writeS2C`-fail → `RecordAudit after Close` race (the emitter is an untracked goroutine — `WaitStreams` does not cover it). The ctx-cancel in `handle.Shutdown` remains the complete fix.
-**Fixed (2026-11-17, audit R1)**: the service tracks its own goroutines (the bootstrap emitters and the flow activation); `Service.Quiesce` closes every flow's quit signal — the emitters' waits and pending writes end at once — and waits for them; `handle.Shutdown` calls it before `st.Close()`. The quit signal is per flow (made in `OnOpen`): under synctest a channel made outside the bubble never counts as durably blocked. Red test: `TestQuiesceStopsEmitters`.
-**Status**: fixed
-**Discovered**: 2026-11-15, during DEF-007 fix
 
 ### DEF-005: full-mode cloud Modbus echoes are indistinguishable from local-command echoes
 **Category**: accepted-residual-risk
@@ -63,6 +30,7 @@ Tree-level gaps that are not yet invariant-shaped. Graduation targets: C-NNN, ne
 **Status**: open (accepted residual risk)
 **Blocked on**: none — observation item
 **Discovered**: 2026-11-14, pre-cutover codebase audit
+
 
 ### DEF-006: Rootless upgrades — socket-activation endgame (interim CAP_NET_ADMIN)
 **Category**: missing-feature-area
@@ -74,6 +42,44 @@ Tree-level gaps that are not yet invariant-shaped. Graduation targets: C-NNN, ne
 **Discovered**: 2026-11-14, owner question (upgrade/reinstall without root)
 
 ## Graduated
+
+### DEF-001 [GRADUATED]: No gateway self-health or alerting
+**Category**: missing-feature-area
+**Statement** (reclassified 2026-11-13, owner): the owned failure mode is **no inverter data** at the frame service — "if no data has been received from the inverter in the last 15 s, something is wrong." That one symptom subsumes: gate rules failed to apply (no tproxy — the app receives no packets, the inverter is unfiltered to the real cloud), the inverter no longer routing via the gateway host at all (config drift — invisible to the gate's own detector), inverter-down, and a zombie session (established, silent). App/the gateway host fully down stays the coarse HA-staleness case (systemd `Restart=always` re-lands the app in seconds; in all of these the inverter's isolation from the cloud is the safe state — the plant runs locally). The owner-facing signal is the app's own freshness: `State.online` is server-computed data freshness (data within 15 s), not session state (contract change 2026-11-13 in `api/openapi.yaml`); the web UI (final stage) must reflect it as a persistent stale indicator; HA sees it via the `connection` event and `inverter_offline` 503s. The gate trio (DEF-003) is the operational self-repair layer + journal record, not the owner alarm.
+**Why it matters**: P-004 (nothing to babysit) — staleness must be unambiguous in the product the owner already watches, not in a journal they would have to go read; and data freshness is the only signal that catches the inverter drifting off the gateway host.
+**Graduation path**: contract landed 2026-11-13 (`State.online` redefined server-computed at the 15 s threshold; `connection` fires on liveness transitions; `inverter_offline` = no data within 15 s). Implementation = plan 2 frame-service stage (freshness from the 5 s telemetry, never the ~293 s bursts; `synctest` per C-004) + web-UI stage. Promote to C-NNN ("no inverter data for >15 s ⇒ the API and web UI indicate staleness unambiguously") on owner ratification. The N-minute push-channel option is retired: the product surface (API + UI + HA via SSE) is the notification.
+**Progress (2026-11-14)**: implemented end-to-end — `State.online` is server-computed from the 15 s telemetry freshness (internal/api/handlers_state.go, never the ~293 s bursts), SSE `connection` fires on liveness transitions, and the web-UI badge reflects it (internal/web). What remains is the C-NNN promotion above.
+**Regression (2026-11-16, cutover log §3.8/§3.9)**: the implementation keys freshness on the 150 B telemetry (`TeleTS`, internal/api/handlers_state.go), and that stream is **absent under the current cloud handshake** (profile §4 note — none since 11-11, none in any foxess-local session). Live, `online` is permanently false while the session is healthy (30 s keepalives, ~5 min bursts), so the signal is currently useless. Fix options: base freshness on the newest inverter frame of any kind with a window matched to the 30 s keepalive, and/or restore a live telemetry source (the post-1b goal: local Modbus polling). Not "implemented end-to-end" until one lands.
+**Fix (2026-11-16, live-verified 15:05 AEDT — cutover log §3.10)**: the live-value poller (framesvc, KH_PRE133 registers every 5 s — profile §5) records ordinary telemetry rows, so the unchanged `TeleTS` freshness rule has a live source again in every uplink form; a dead session stops the polls and `online` goes false within 15 s as designed.
+**Status**: graduated (2026-12-29)
+**Blocked on**: none
+**Discovered**: 2026-11-02, init
+**Graduated**: 2026-12-29 — promoted to C-009 by the owner; freshness from the live-value poller (`TestStateOfflineStale`, `TestStateOnlineFromTracker`).
+
+### DEF-003 [GRADUATED]: Gate rule persistence and monitoring
+**Category**: missing-feature-area
+**Statement**: the gate's default-deny rules are host-level state on the gateway host. If the gateway host reboots (or the rules are otherwise lost) and the rule set is not re-applied, the inverter's egress silently reverts to **default-allow** — it reaches the real cloud unfiltered: a C-007 violation with no visible signal to the owner from the local side.
+**Why it matters**: P-001 — the airtightness of "no uncontrolled channel" (C-007) depends on the rule set being live at all times; rule loss silently reopens exactly the channel the gate exists to close.
+**Graduation path**: plan 2's resilience/ops design — a persisted rule set (nftables file + boot/restart re-apply, or container-managed rules) plus a detector for "inverter flow to a non-local destination". Promote to a C-007 extension or runbook gate when the owner commits to it.
+**Status**: graduated (2026-12-29)
+**Progress (2026-11-14)**: stage 1a is live on the gateway host — the `deploy/` set (`gate.nft` + `apply-gate.sh` + `check-gate.sh`, verified end-to-end in a disposable namespace before deploy) is up: default-deny + tproxy 14431 scoped to the inverter src IP, with `foxess-gate.service` (boot re-apply) and the `foxess-gate-check` timer + `RULE-LOSS` journal detector armed; role clarified by the DEF-001 reclassification — operational self-repair, not the owner-facing alarm (that is data freshness). Remaining: the reboot drill proving the boot re-apply (runbook 1a.2); the 1b data-path swap is done (2026-11-15/16, foxess-local on 14431).
+**Re-check (2026-12-22, OpenStick journal)**: the reboot drill has run itself three times — power cuts on 2026-11-25, 2026-12-03 and 2026-12-21 — and the boot re-apply failed each time. Each unclean-restart notice was followed 5–7 min later by a gate-rule-loss notice: the 5-minute check, not `foxess-gate.service`, brought the gate back. Traced on the 2026-12-21 boot (the older boots are past the journal): DEF-012. The fail-closed half held: `foxess_gate_boot` was in place throughout, so the inverter was blocked, not unfiltered.
+**Reboot drill (2026-12-22, OpenStick, v0.11.0-rc.1)**: passed. The boot re-apply loaded the gate at 7.4 s, before the network had an address; `foxess-gate.service` succeeded and the first 5-minute check found the rules in place (DEF-012 has the timeline). Both halves of the graduation path are live: a persisted rule set re-applied at boot (with the boot-time drop before it), and the 5-minute detector for rule loss and off-allowlist inverter flows.
+**Blocked on**: none
+**Discovered**: 2026-11-04, update workflow
+**Graduated**: 2026-12-29 — promoted to C-010 by the owner; persisted rules re-applied at boot with the inverter blocked until then, rule loss detected and repaired within the check interval (reboot drill passed 2026-12-22).
+
+### DEF-008 [GRADUATED]: Delayed bootstrap trio cannot be quiesced before store close
+**Category**: other
+**Statement** (discovered 2026-11-15 during DEF-007): the delayed bootstrap trio is a producer that cannot be quiesced before store close — if a 2a registration lands within trioDelay (~4 s) of shutdown, `emitTrio` fires after `st.Close()`: the write fails (conn force-closed) → `RecordAudit after Close` → panic on stop (same class as DEF-007, not covered by `WaitStreams` — it is not a persistStream).
+**Why it matters**: P-004/P-005 — a panic at stop corrupts the graceful-shutdown path (systemd restart cycle) in exactly the race window (registration within ~4 s of stop) that a restart-during-registration creates.
+**Graduation path**: cancel the trio timer's ctx in `handle.Shutdown` before `st.Close()`, with a deterministic red test (registration armed within trioDelay of shutdown). DEF-007's test deliberately never arms a trio (telemetry frames, no 2a registration) because of this race. Deferred — do not fix mid-cutover (2026-11-15 owner decision).
+**Narrowed (2026-11-16)**: the cancellable injection waits (`waitGap` selects on `fl.hc.Done()`) now exit emitters on flow close; the residual is the waitGap-true → `writeS2C`-fail → `RecordAudit after Close` race (the emitter is an untracked goroutine — `WaitStreams` does not cover it). The ctx-cancel in `handle.Shutdown` remains the complete fix.
+**Fixed (2026-11-17, audit R1)**: the service tracks its own goroutines (the bootstrap emitters and the flow activation); `Service.Quiesce` closes every flow's quit signal — the emitters' waits and pending writes end at once — and waits for them; `handle.Shutdown` calls it before `st.Close()`. The quit signal is per flow (made in `OnOpen`): under synctest a channel made outside the bubble never counts as durably blocked. Red test: `TestQuiesceStopsEmitters`.
+**Status**: graduated (2026-12-29)
+**Discovered**: 2026-11-15, during DEF-007 fix
+**Graduated**: 2026-12-29 — fixed 2026-11-17 (audit R1) and moved here from Open; `Service.Quiesce` runs before `st.Close()`, pinned by `TestQuiesceStopsEmitters`.
+
 
 ### DEF-012 [GRADUATED]: The gate's boot re-apply fails silently before the network has an address; the check calls the blocked state "unfiltered"
 **Category**: other
@@ -126,6 +132,7 @@ Tree-level gaps that are not yet invariant-shaped. Graduation targets: C-NNN, ne
 **Blocked on**: none
 **Discovered**: 2026-11-15, during the stage-1b cutover stop
 **Graduated**: 2026-11-15 — quiesce-before-Close landed in c20f943 with `TestShutdownQuiescesCaptureStreams` (deterministic red); the repo-root binary was re-staged at c20f943.
+**Reopened and closed again**: 2026-12-29 — the wait never ran with the prox the app owns (production): the test injects its own. The panic was already gone (a late stream is dropped), but a stop lost the last rows of a live session. `TestShutdownWaitsForStreamsWithItsOwnProx` covers it.
 
 ### DEF-004 [GRADUATED]: mon150 `-file` "newest" default never resolves
 **Category**: tooling-defect

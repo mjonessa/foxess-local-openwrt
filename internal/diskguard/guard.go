@@ -47,6 +47,9 @@ type Guard struct {
 	Every   time.Duration                          // 0 = DefaultEvery
 	Now     func() time.Time
 	Alert   func(msg string) // the UI's alert feed (nil = log only)
+	// Wake asks for a check now (a write failed on a full disk); at most
+	// one a wakeEvery.
+	Wake <-chan struct{}
 }
 
 // Result is one check's outcome.
@@ -56,7 +59,10 @@ type Result struct {
 	Discarded       store.DiscardReport
 }
 
-// Run checks at once and then every Every until ctx is done.
+// wakeEvery is the shortest time between two woken checks.
+const wakeEvery = time.Minute
+
+// Run checks at once, then every Every and when woken, until ctx is done.
 func (g *Guard) Run(ctx context.Context) {
 	every := g.Every
 	if every <= 0 {
@@ -68,10 +74,16 @@ func (g *Guard) Run(ctx context.Context) {
 		if _, err := g.Check(); err != nil {
 			slog.Error("diskguard: check failed", "err", err)
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
+		last := time.Now()
+		for due := false; !due; {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				due = true
+			case <-g.Wake:
+				due = time.Since(last) >= wakeEvery
+			}
 		}
 	}
 }

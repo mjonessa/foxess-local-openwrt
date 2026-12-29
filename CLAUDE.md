@@ -80,8 +80,10 @@ linters.
 - **C-004**: red-first TDD; time-driven logic tested with `synctest` virtual time, never wall-clock sleeps.
 - **C-005**: the REST API is self-owned — never a mimicry of the cloud API.
 - **C-006**: Go 1.27, single binary, pure-Go dependencies.
-- **C-007**: the egress gate (nftables + TPROXY on the gateway host) default-denies the inverter's egress — only DNS→resolver, NTP, and tproxied cloud channels pass; everything else drops + logs.
+- **C-007**: the egress gate (nftables + TPROXY on the gateway host) default-denies the inverter's egress — only the tproxied cloud channel passes; everything else drops + logs (DNS→resolver and NTP are opt-ins in `gate.env`). Only connections the gate redirected may reach the inverter listener.
 - **C-008**: writes need write-grade evidence for the identified device — the layout driver must have an encoding (else `write_unsupported`: unmapped / not_supported) and the device must be the exact verified profile, or covered by the installer's audited grant of untested writes bound to its exact model + firmware; failing checks are never overridable. Enforced at the gateway (`internal/device`, `internal/driver`; design `docs/knowledge/04-design/device-compatibility.md`).
+- **C-009**: no inverter data for more than 15 s ⇒ the API and web UI show staleness unambiguously.
+- **C-010**: the gate's rules are persisted and re-applied at boot (the inverter stays blocked until then); rule loss is detected and repaired within the check interval.
 
 ## Privacy
 
@@ -108,8 +110,8 @@ configured gateway:
   egress. It hands the tproxied cloud-channel flows (TCP/14431) to the
   frame-decoding cloud-channel service: the TLS inverter listener, plus
   REST/UI on :18080.
-- A local resolver answers the inverter's DNS (observation only — the
-  inverter dials the cloud by raw IP).
+- With `ALLOW_DNS=1` a local resolver answers the inverter's DNS
+  (observation only — the inverter dials the cloud by raw IP).
 - The embedded prox serve mode carries the optional upstream leg to the
   real cloud.
 - The frame service is the sole upstream→inverter path; a single gateway

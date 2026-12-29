@@ -110,8 +110,9 @@ var fullKinds = map[frame.Kind]bool{
 //
 //  1. maintenance window — active → Pass (the window is a transparent
 //     pass-through over whatever mode is configured);
-//  2. full → Pass a kind the cloud is known to send; hold anything else
-//     (a firmware push, say) until a maintenance window is open;
+//  2. full → Pass a kind the cloud is known to send, in exactly its
+//     shape; hold anything else (a firmware push, say) until a
+//     maintenance window is open;
 //  3. off → Drop (defensive — no s2c frames exist in off mode);
 //  4. telemetry_only → Pass a well-formed Modbus read request (it cannot
 //     change the inverter), Drop everything else (no write ever reaches it);
@@ -122,11 +123,11 @@ func Decide(p Posture, f frame.Frame, k frame.Kind) Verdict {
 	}
 	switch p.Mode {
 	case ModeFull:
-		if fullKinds[k] {
+		if fullKinds[k] && exactShape(f, k) {
 			return Verdict{Action: ActionPass, Reason: fullReason}
 		}
 		return Verdict{Action: ActionDrop, Reason: "mode:full hold:" + describe(k, f) +
-			" (not a kind the cloud is known to send — a firmware push, say: needs a maintenance window)"}
+			" (not a frame the cloud is known to send — a firmware push, say: needs a maintenance window)"}
 	case ModeOff:
 		return Verdict{Action: ActionDrop, Reason: offReason}
 	case ModeTelemetryOnly:
@@ -146,9 +147,65 @@ const (
 	modbusUnit   = 0x01
 	fnReadHold   = 0x03
 	fnReadInput  = 0x04
+	fnWriteOne   = 0x06
+	fnWriteMany  = 0x10
 	maxReadCount = 125 // the Modbus limit for one read
 	respBit      = 0x80
 )
+
+// maxWriteCount is the Modbus limit for one fn10 write.
+const maxWriteCount = 123
+
+// The serial query's shape: the device byte, and the serial number that
+// opens its payload (the class checks its length). Every one of the 807
+// in the capture corpus has it.
+const (
+	serialQueryDev = 0x17
+	serialLen      = 15
+)
+
+// exactShape reports whether a frame of a kind full passes is also
+// exactly that kind. The class keys on the first payload bytes, and an
+// in-band firmware frame starts with an ID the cloud picks (profile §6):
+// an ID of 01 10 … classifies as a Modbus write. Its sequence number and
+// length cannot also satisfy the shape.
+func exactShape(f frame.Frame, k frame.Kind) bool {
+	// the other kinds full passes are matched on their whole payload
+	//exhaustive:ignore
+	switch k {
+	case frame.KindMbread:
+		return isReadRequest(f, k)
+	case frame.KindMbWrite:
+		return isWriteRequest(f)
+	case frame.KindSerialQuery:
+		return isSerialQuery(f)
+	default:
+		return true
+	}
+}
+
+// isWriteRequest: a complete fn06, or an fn10 of 1–123 registers whose
+// byte count and length agree (frame.ParseModbus), without the response
+// bit.
+func isWriteRequest(f frame.Frame) bool {
+	m, err := frame.ParseModbus(f.Payload)
+	if err != nil || f.Device[0]&respBit != 0 {
+		return false
+	}
+	return m.Fn == fnWriteOne || (m.Fn == fnWriteMany && m.Count >= 1 && m.Count <= maxWriteCount)
+}
+
+func isSerialQuery(f frame.Frame) bool {
+	if f.Device[0] != serialQueryDev || len(f.Payload) < serialLen {
+		return false
+	}
+	for _, c := range f.Payload[:serialLen] {
+		if (c < '0' || c > '9') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
+}
 
 // isReadRequest reports whether a frame is a well-formed Modbus read
 // request: classified as a read, no response bit, exactly the six-byte

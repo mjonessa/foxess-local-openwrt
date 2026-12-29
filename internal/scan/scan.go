@@ -63,6 +63,7 @@ type Scanner struct {
 	mu      sync.Mutex
 	status  Status
 	results []Result
+	done    chan struct{} // closed when the running scan finishes
 }
 
 // New builds a scanner over a block reader.
@@ -81,11 +82,22 @@ func (s *Scanner) Start(model string, plan []compat.ScanBlock) error {
 	now := s.clock()
 	s.status = Status{State: StateRunning, Model: model, Started: &now, Total: len(plan)}
 	s.results = make([]Result, 0, len(plan))
-	go s.run(append([]compat.ScanBlock(nil), plan...))
+	s.done = make(chan struct{})
+	done := s.done
+	go s.run(done, append([]compat.ScanBlock(nil), plan...))
 	return nil
 }
 
-func (s *Scanner) run(plan []compat.ScanBlock) {
+// Done returns a channel closed when the current scan finishes (nil
+// when no scan has started).
+func (s *Scanner) Done() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.done
+}
+
+func (s *Scanner) run(done chan<- struct{}, plan []compat.ScanBlock) {
+	defer close(done)
 	for i, b := range plan {
 		if i > 0 {
 			select {

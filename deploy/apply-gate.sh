@@ -31,7 +31,9 @@
 # (optional: gate.env), GATEWAY_IP (optional: the tproxy target address;
 # default none — the kernel takes the address of the interface the
 # packet came in on, so `up` needs no route and works before the
-# network has an address, DEF-012), TPROXY_PORT (default 14431), GATE_NFT
+# network has an address, DEF-012), TPROXY_PORT (default 14431),
+# ALLOW_DNS=1 / ALLOW_NTP=1 (gate.env; default off: the inverter's DNS
+# to this machine and its NTP are dropped), GATE_NFT
 # (default /etc/foxess-local/gate.nft), GATE_ENV (default
 # /etc/foxess-local/gate.env).
 
@@ -73,6 +75,8 @@ if [ -n "$INVERTER_MAC" ] && ! [[ "$INVERTER_MAC" =~ ^([0-9a-fA-F]{2}:){5}[0-9a-
     exit 2
 fi
 TPROXY_PORT="${TPROXY_PORT:-14431}"
+ALLOW_DNS="${ALLOW_DNS:-}"
+ALLOW_NTP="${ALLOW_NTP:-}"
 MARK=1
 ROUTE_TABLE=100
 RULE_PRIORITY=3000
@@ -134,6 +138,24 @@ ensure_routing() {
     fi
 }
 
+# opt_in MARK VALUE: the sed command for the lines marked @MARK@: kept
+# when the setting is 1, else deleted.
+opt_in() {
+    if [ "$2" = 1 ]; then echo "s/@$1@//"; else echo "/@$1@/d"; fi
+}
+
+# forget_flows: a flow this gate no longer allows stays in conntrack for
+# minutes, and the rule-loss check would report it. Optional tool, and
+# it exits 1 when there is nothing to delete.
+forget_flows() {
+    command -v conntrack >/dev/null 2>&1 || return 0
+    [ "$ALLOW_NTP" = 1 ] || conntrack -D -s "$INVERTER_IP" -p udp --dport 123 >/dev/null 2>&1 || true
+    if [ "$ALLOW_DNS" != 1 ]; then
+        conntrack -D -s "$INVERTER_IP" -p udp --dport 53 >/dev/null 2>&1 || true
+        conntrack -D -s "$INVERTER_IP" -p tcp --dport 53 >/dev/null 2>&1 || true
+    fi
+}
+
 cmd_up() {
     # the tproxy target: the port alone unless GATEWAY_IP names an
     # address. With no address the kernel uses the incoming interface's,
@@ -146,12 +168,14 @@ cmd_up() {
             sed -e "s/@INVERTER_MAC@/${INVERTER_MAC}/g" "$GATE_NFT"
         else
             sed -e "/@INVERTER_MAC@/d" "$GATE_NFT"
-        fi | sed -e "s/@INVERTER_IP@/${INVERTER_IP}/g" \
+        fi | sed -e "$(opt_in IF_DNS "$ALLOW_DNS")" -e "$(opt_in IF_NTP "$ALLOW_NTP")" \
+            -e "s/@INVERTER_IP@/${INVERTER_IP}/g" \
             -e "s/@GATEWAY_IP@/${gw}/g" \
             -e "s/@TPROXY_PORT@/${TPROXY_PORT}/g"
     } > "$tmp"
     nft -f "$tmp"
     rm -f "$tmp"
+    forget_flows
     ensure_routing
     log "up: gate applied (inverter ${INVERTER_IP}${INVERTER_MAC:+ / $INVERTER_MAC}, tproxy -> ${gw}:${TPROXY_PORT})"
 }
