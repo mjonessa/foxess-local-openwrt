@@ -1,4 +1,4 @@
-// Package qmi reads the stick modem's IMEI over QMI (design D-031, "The
+// Package qmi reads the stick modem's IMEI over QMI (design D-038, "The
 // IMEI as proof of physical access"). The modem's control device
 // (/dev/wwan0qmi0, root 0600 once ModemManager is masked) carries raw
 // QMUX frames, one per read: a CTL request for a DMS client id, the DMS

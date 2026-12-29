@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// wizardBin is the OpenStick wizard's release binary (D-031).
+// wizardBin is the OpenStick wizard's release binary (D-038).
 const wizardBin = "foxess-wizard_linux_arm64"
 
 // fakeDist builds a release directory whose binaries carry version (as
@@ -98,7 +98,7 @@ func TestSignCheck(t *testing.T) {
 	}
 }
 
-// TestSignCheckWizard: the OpenStick wizard (D-031) is a release binary
+// TestSignCheckWizard: the OpenStick wizard (D-038) is a release binary
 // too, so a stale one is refused like a stale foxess-local.
 func TestSignCheckWizard(t *testing.T) {
 	dist := fakeDistWith(t, "v0.4.1-rc.1", map[string]string{wizardBin: "\x7fELF…v0.4.1-rc.0…"})

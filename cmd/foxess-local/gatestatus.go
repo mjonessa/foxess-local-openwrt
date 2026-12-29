@@ -33,7 +33,7 @@ const (
 const gateEnvPath = "/etc/foxess-local/gate.env"
 
 // noInverter reports an install without an inverter address (installer
-// --no-inverter, D-031): gate.env exists and its last INVERTER_IP is
+// --no-inverter, D-038): gate.env exists and its last INVERTER_IP is
 // empty. A missing or unreadable file (a container, --app-only) is not.
 func noInverter(path string) bool {
 	b, err := os.ReadFile(path) //nolint:gosec // G304: a fixed path (tests pass a temp file)

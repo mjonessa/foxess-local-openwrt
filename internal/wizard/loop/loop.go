@@ -1,4 +1,4 @@
-// Package loop runs the wizard (design D-031): it observes the radio,
+// Package loop runs the wizard (design D-038): it observes the radio,
 // foxess-local and the operator every tick, asks the state machine,
 // and applies the decision to the radio and the LEDs. Operator actions
 // (a join, a rescan, a hotspot request) run inside the loop, so only

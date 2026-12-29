@@ -1,4 +1,4 @@
-// Package web is the wizard's page and API (design D-031, "Reaching the
+// Package web is the wizard's page and API (design D-038, "Reaching the
 // wizard"): on the hotspot (signed in by having joined it, with every
 // other host redirected to it: the captive portal), on the home network
 // and over USB (signed in with the stick's password).
