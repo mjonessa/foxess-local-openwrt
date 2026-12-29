@@ -52,14 +52,7 @@ import (
 	"github.com/nicois/prox/pkg/sink"
 	"github.com/nicois/prox/pkg/sniff"
 	"github.com/nicois/prox/pkg/tlsutil"
-
-	"foxesslocal/internal/proxpin"
 )
-
-// Pinned prox: the version the build compiles (internal/proxpin, read
-// from the build info = go.mod's requirement). The tracked skips name the
-// short form in their skip reason.
-var pinnedShort = proxpin.Short()
 
 // The four-tuple the checks assert on: an inverter-style client dialing a
 // cloud endpoint on 14431 by raw IP (the foxesslocal deployment shape).

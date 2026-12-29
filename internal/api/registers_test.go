@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"runtime"
 	"testing"
 	"time"
 
@@ -89,10 +90,11 @@ func TestCommandBehindPollSucceeds(t *testing.T) {
 		rr := h.do(t, httpPut, "/api/v1/work-mode", RoleStandard, map[string]string{jsonFieldWorkMode: workModeFeedIn})
 		code <- rr.Code
 	}()
-	// wait until the work-mode command is queued behind the poll
+	// Wait until the work-mode command is queued behind the poll:
+	// yield to the submitting goroutine instead of sleeping.
 	deadline := time.Now().Add(5 * time.Second)
 	for len(h.gw.Pending()) < 2 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+		runtime.Gosched()
 	}
 	if err := h.gw.Ack(pollID, frame.Frame{Device: invLead, Fn: 0x10, Payload: []byte{0x01, 0x03, 0x02, 0x00, 0x01}}); err != nil {
 		t.Fatal(err)

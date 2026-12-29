@@ -139,13 +139,7 @@ func (h *handle) Shutdown(ctx context.Context) error {
 		h.stopLoops()
 	}
 	h.stopPoller() // a store writer: drained before anything closes
-	quiesced := !h.proxOwned
-	if h.proxOwned {
-		if err := h.prox.Shutdown(ctx); err != nil {
-			fmt.Fprintln(os.Stderr, "prox shutdown:", err)
-			quiesced = false
-		}
-	}
+	quiesced := h.stopProx(ctx)
 	sctx, cancel := context.WithTimeout(ctx, httpShutdownTimeout)
 	defer cancel()
 	if err := h.srv.Shutdown(sctx); err != nil {
@@ -159,9 +153,7 @@ func (h *handle) Shutdown(ctx context.Context) error {
 		awaitWriters(ctx, "commands", h.apiSrv.WaitCommands)
 	}
 	if quiesced {
-		// All streams are finished (or there is no prox-owned drain),
-		// so the wait terminates.
-		h.st.WaitStreams()
+		h.waitStreams()
 	}
 	if h.scanner != nil {
 		h.scanner.Close()
@@ -181,7 +173,31 @@ func (h *handle) Shutdown(ctx context.Context) error {
 	if err := h.st.SetSetting(cleanStopKey, h.clk().UTC().Format(time.RFC3339)); err != nil {
 		fmt.Fprintln(os.Stderr, "clean-stop marker:", err)
 	}
+	if h.storeClosingHook != nil {
+		h.storeClosingHook()
+	}
 	return h.st.Close()
+}
+
+// stopProx ends the prox the app owns and reports whether every stream
+// has finished (a test's own prox is the test's to stop).
+func (h *handle) stopProx(ctx context.Context) bool {
+	if !h.proxOwned {
+		return true
+	}
+	if err := h.prox.Shutdown(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "prox shutdown:", err)
+		return false
+	}
+	return true
+}
+
+// waitStreams waits for the finished streams' last rows.
+func (h *handle) waitStreams() {
+	if h.waitStreamsHook != nil {
+		h.waitStreamsHook()
+	}
+	h.st.WaitStreams()
 }
 
 // awaitWriters waits for the store's writers, but never past the

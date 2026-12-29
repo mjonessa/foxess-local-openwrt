@@ -113,6 +113,9 @@ type handle struct {
 	clk     func() time.Time
 	// gateLib is the gate files' directory (gateLibDir; a test's own)
 	gateLib string
+	// waitStreamsHook and storeClosingHook let a test observe Shutdown's
+	// order (nil outside tests).
+	waitStreamsHook, storeClosingHook func()
 	// loops are the background loops, ended by stopLoops (Shutdown)
 	loops     sync.WaitGroup
 	stopLoops context.CancelFunc

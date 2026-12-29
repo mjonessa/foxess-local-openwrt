@@ -20,8 +20,10 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/nicois/prox/pkg/capture"
@@ -498,7 +500,12 @@ func (s *Service) chooseActive(connID string) {
 // will not relay the real cloud's responses (profile §3). s2c:
 // reassemble, one Decide per frame, rebuild the chunk
 // from exactly the passed frames.
-func (s *Service) OnData(c *hooks.Conn, dir hooks.Dir, data []byte) hooks.Result {
+func (s *Service) OnData(c *hooks.Conn, dir hooks.Dir, data []byte) (res hooks.Result) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.handleOnDataPanic(c, dir, r, &res)
+		}
+	}()
 	fl := s.flow(c.ID)
 	if fl == nil {
 		return hooks.Result{}
@@ -513,6 +520,72 @@ func (s *Service) OnData(c *hooks.Conn, dir hooks.Dir, data []byte) hooks.Result
 		return s.onDataS2C(c.ID, fl, data)
 	}
 	return s.onDataC2S(c.ID, fl, data)
+}
+
+// repanic makes a recovered panic fail the test that caused it.
+var repanic = testing.Testing()
+
+// lockWait is how long a recovered panic waits for the session's locks.
+const lockWait = time.Second
+
+// locksFree reports whether the locks can still be taken. A panic under
+// one that is not released by a defer leaves it held for good: the
+// session would hang, and only a restart helps.
+func locksFree(mus ...*sync.Mutex) bool {
+	deadline := time.Now().Add(lockWait)
+	for _, mu := range mus {
+		for !mu.TryLock() {
+			if time.Now().After(deadline) {
+				return false
+			}
+			time.Sleep(time.Millisecond)
+		}
+		mu.Unlock()
+	}
+	return true
+}
+
+// handleOnDataPanic ends the session whose frame caused a panic: one
+// audit row, the stack in the log, and a Close verdict, so the chunk is
+// not delivered. It panics again when a lock was left held.
+func (s *Service) handleOnDataPanic(c *hooks.Conn, dir hooks.Dir, r any, res *hooks.Result) {
+	if repanic || !locksFree(&s.mu) {
+		panic(r)
+	}
+	if fl := s.flow(c.ID); fl != nil {
+		if !locksFree(&fl.mu) {
+			panic(r)
+		}
+		reason := "panic in OnData"
+		fl.closeReason.CompareAndSwap(nil, &reason)
+	}
+	if s.st != nil && s.clock != nil {
+		s.st.RecordAudit(s.clock(), "panic", fmt.Sprintf("OnData %s dir=%v: %v", c.ID, dir, r))
+	}
+	slog.Warn("panic in OnData", "conn", c.ID, "dir", dir, "panic", r, "stack", string(debug.Stack()))
+	*res = hooks.Result{Close: true, Reason: "panic"}
+}
+
+// usable reports whether every session's locks can still be taken.
+func (s *Service) usable() bool {
+	if !locksFree(&s.mu) {
+		return false
+	}
+	s.mu.Lock()
+	mus := make([]*sync.Mutex, 0, len(s.flows))
+	for _, fl := range s.flows {
+		mus = append(mus, &fl.mu)
+	}
+	s.mu.Unlock()
+	return locksFree(mus...)
+}
+
+// closeFlow marks one flow to end at its next chunk.
+func (s *Service) closeFlow(connID, reason string) {
+	if fl := s.flow(connID); fl != nil {
+		r := reason
+		fl.closeReason.CompareAndSwap(nil, &r)
+	}
 }
 
 // Reconnect ends every open session at its next chunk (the inverter

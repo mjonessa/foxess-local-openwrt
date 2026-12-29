@@ -69,3 +69,18 @@ func TestServeFailureIsFatal(t *testing.T) {
 		t.Fatal("a dead HTTP server went unnoticed")
 	}
 }
+
+// TestShutdownWaitsForStreamsWithItsOwnProx: in production the app owns
+// the prox. Once that has shut down cleanly every stream has finished,
+// and Shutdown must wait for their last rows (DEF-007: the wait was
+// skipped, and a stop lost what a live session had just recorded).
+func TestShutdownWaitsForStreamsWithItsOwnProx(t *testing.T) {
+	stubListener(t, func(ctx context.Context) error { <-ctx.Done(); return nil })
+	h := startedHandle(t.Context(), t)
+	h.ServeHTTP()
+	require.True(t, h.proxOwned)
+	waited := false
+	h.waitStreamsHook = func() { waited = true }
+	require.NoError(t, h.Shutdown(context.WithoutCancel(t.Context())))
+	require.True(t, waited, "the streams' last rows were not awaited")
+}

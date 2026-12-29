@@ -1,0 +1,47 @@
+# Nightly hardening: fuzz every fuzz target for a bounded time, then
+# flakehunt under the race detector. Actions pinned to the same SHAs
+# as ci.yml; read-only.
+name: nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Fuzz frame, framesvc and gateway targets
+        run: |
+          set -e
+          for spec in \
+            "./internal/frame/ FuzzSplit" \
+            "./internal/frame/ FuzzDecode" \
+            "./internal/frame/ FuzzParseModbus" \
+            "./internal/frame/ FuzzParseTele" \
+            "./internal/frame/ FuzzParseWrapper" \
+            "./internal/frame/ FuzzParseSnap61" \
+            "./internal/frame/ FuzzParseFwTask" \
+            "./internal/framesvc/ FuzzReasm" \
+            "./internal/framesvc/ FuzzReasmUpstream" \
+            "./internal/framesvc/ FuzzRoute" \
+            "./internal/gateway/ FuzzAckEchoLocked" \
+          ; do
+            set -- $spec
+            echo "=== $2 ($1, 60s) ==="
+            go test -run=^$ -fuzz=^$2$ -fuzztime=60s $1
+          done
+  flakehunt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Flake hunt with race detector
+        run: sudo apt-get install -y nftables && go run ./tools/flakehunt -race -count 3 -cpu 1,4 ./...
