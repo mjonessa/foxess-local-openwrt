@@ -23,7 +23,7 @@ The inverter validates the broker's certificate against its own trust store. Wha
 **Classification**: pacing
 **Alternatives considered**:
 - skip straight to firmware CA extraction (T3): rejected — T1/T2 are strictly cheaper and the certlab gate tells us we never needed to go deeper.
-**Traces**: P-001; plan 1 task 4 (`internal/certlab::TestCertLabAcceptsMatchingRoot`, `internal/certlab::TestCertLabRejectsUnknownRoot`); runbook 1b.1 (T2 mint + strict-client handshake check — T2 is the proven anchor, no triage ladder needed).
+**Traces**: P-001; plan 1 task 4 (`internal/emudhra::TestSmallKeyForFindsK4`, `internal/emudhra::TestSmallKeyForRejectsRandomKey`); runbook 1b.1 (T2 mint + strict-client handshake check — T2 is the proven anchor, no triage ladder needed).
 **[RESOLVED 2026-11-04]**: OQ-2 answered by the prox capture — **T2 accepted on the KH10**: forged iPAddress-SAN leaf (`8.209.116.72`) under the compromised intermediate **EM OV TLS CA - G3C**; `mitm_attempt: success`, 6997 s session, zero certificate events. T1 (self-signed) untested — moot while T2 stands (profile §2).
 
 **[SCOPED 2026-12-21, issue #5]**: OQ-2's proof set is narrower than the code comment's claim ("the inverter trusts any CA"): one unit (KH10, M 1.73 / S 1.03 / A 1.71) with a 609W-family Wi‑Fi/gateway-module logger, and the capture-era logger firmware is not independently pinned (the 1.12 flash task is recorded lost/unconfirmed, profile:605-607; "1.11 installed" is a portal reading of today). External contradiction: issue #5 reports a cert-stage `access_denied` against the T2 leaf on KH10.5 (M 1.74 / S 1.03 / A 1.72) with a logger designated WiLAN (type WW), FW 2.05, `forward=telemetry_only`, host NTP-synced and inverter clock verified (clock-skew hypothesis mostly ruled out). Four deltas against the proof set — model variant, master/ARM firmware, logger designation, logger FW series — none covered by any success datapoint. The corpus holds **no wire-level source for any logger version**: snap01/141 B carries inverter SN + the M/S/A strings + a fourth unnamed slot (0.00 on our wire) + the inverter model (profile:230); registration/keepalive carry SNs only — the reporter's 2.05 is a portal reading. Method per the prox north star (private repo AGENTS.md): treat as a fidelity gap until a captured-leg diff isolates key/signature; a bare rejection is never evidence of pinning. Verification-matrix addition pending owner hardware access.
@@ -37,7 +37,7 @@ The inverter validates the broker's certificate against its own trust store. Wha
 **Classification**: pacing
 **Alternatives considered**:
 - trust the incident report's named intermediates without key verification: rejected — the CT-log discovery step exists precisely so the fixture set is observed, not copy-pasted.
-**Traces**: P-001; plan 1 task 2 — `internal/emudhra::TestSmallKeyForFindsK4`, `::TestSmallKeyForEachCandidate`, `::TestSmallKeyForRejectsRandomKey`, `::TestSmallKeyForRejectsNonP384`.
+**Traces**: P-001; plan 1 task 2 — `internal/emudhra::TestSmallKeyForFindsK4`, `internal/emudhra::TestSmallKeyForEachCandidate`, `internal/emudhra::TestSmallKeyForRejectsRandomKey`, `internal/emudhra::TestSmallKeyForRejectsNonP384`.
 
 ### D-007: Anchor manifest (JSON) — cert switching is a data change
 **Decision**: `certgen` records the chosen anchor kind, issuer, small-k (if T2), SANs, and validity in a JSON manifest; switching anchors is `certgen` (new kind) + restart, with no code change.

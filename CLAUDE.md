@@ -82,6 +82,8 @@ linters.
 - **C-006**: Go 1.27, single binary, pure-Go dependencies.
 - **C-007**: the egress gate (nftables + TPROXY on the gateway host) default-denies the inverter's egress — only DNS→resolver, NTP, and tproxied cloud channels pass; everything else drops + logs.
 - **C-008**: writes need write-grade evidence for the identified device — the layout driver must have an encoding (else `write_unsupported`: unmapped / not_supported) and the device must be the exact verified profile, or covered by the installer's audited grant of untested writes bound to its exact model + firmware; failing checks are never overridable. Enforced at the gateway (`internal/device`, `internal/driver`; design `docs/knowledge/04-design/device-compatibility.md`).
+- **C-009**: no inverter data for more than 15 s ⇒ the API and web UI show staleness unambiguously.
+- **C-010**: the gate's rules are persisted and re-applied at boot (the inverter stays blocked until then); rule loss is detected and repaired within the check interval.
 
 ## Privacy
 
