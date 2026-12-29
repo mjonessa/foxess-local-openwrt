@@ -60,8 +60,20 @@ func sectionOf(a int) string {
 		return SectionMeterCompensation
 	case a >= regModeEnAddr && a < regSlotTableAddr+slotTableRegs:
 		return SectionSchedule
+	case groupParamShown(a):
+		return SectionSchedule
 	case a >= regIdentityFirst && a <= regIdentityLast:
 		return SectionIdentity
 	}
 	return ""
+}
+
+// groupParamShown: a word of a schedule group's parameter block that the
+// schedule shows (its limits and from-PV power).
+func groupParamShown(a int) bool {
+	if a < groupParamBase || a >= groupParamBase+scheduleGroups*groupParamStride {
+		return false
+	}
+	w := (a - groupParamBase) % groupParamStride
+	return w >= gpImportHi && w <= gpExportHi+1 || w == gpPV
 }

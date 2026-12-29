@@ -1,9 +1,12 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
+
+	"foxesslocal/internal/gateway"
 )
 
 // D-039: a schedule write may carry the revision of the table it was
@@ -215,5 +218,106 @@ func TestOverrideEndLeavesATakenGroup(t *testing.T) {
 	}
 	if o, _ := h.srv.loadOverride(); o != nil {
 		t.Fatalf("still stored: %+v", o)
+	}
+}
+
+// TestScheduleVerbatimRoundTrip: the schedule as /state shows it can be
+// sent back as it is: its read-only "default" is accepted, and so is the
+// from-PV flag of a self-use window while it stays as held.
+func TestScheduleVerbatimRoundTrip(t *testing.T) {
+	h := liveHarness(t)
+	const pv = groupParamBase + groupParamStride*5 + gpPV // the default group's
+	h.seedRegs(testBase, pv, []uint16{pvChargeOnW})
+	var st struct {
+		Schedule map[string]any `json:"schedule"`
+	}
+	rr := h.do(t, httpGet, "/api/v1/state", RoleReadOnly, nil)
+	if err := json.Unmarshal(rr.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	groups, _ := st.Schedule["groups"].([]any)
+	def, _ := groups[5].(map[string]any)
+	if def["default"] != true || def["pv"] != true {
+		t.Fatalf("group 6: %v, want the default group with its PV flag", def)
+	}
+	if rr := h.do(t, httpPut, pathSchedule, RoleStandard, st.Schedule); rr.Code != http.StatusOK {
+		t.Fatalf("sent back as read: %d %s", rr.Code, rr.Body.String())
+	}
+	if h.inv.reg(pv) != pvChargeOnW {
+		t.Fatal("the PV flag changed")
+	}
+	def["pv"] = false
+	checkProblem(t, h.do(t, httpPut, pathSchedule, RoleStandard, st.Schedule), http.StatusBadRequest, "invalid_value")
+}
+
+// TestOverrideEndsWithoutAnUnreadableBlock: a parameter block the store
+// knows is no longer served by the inverter. An override must still end:
+// its window would run again every day.
+func TestOverrideEndsWithoutAnUnreadableBlock(t *testing.T) {
+	h := liveHarness(t)
+	h.do(t, httpPut, pathOverride, RoleStandard, overrideBody(testBase.Add(30*time.Minute), 30))
+	h.clk.advance(time.Minute)
+	h.inv.refuseRead(groupParamBase + groupParamStride*5)
+	if rr := h.do(t, httpDelete, pathOverride, RoleStandard, nil); rr.Code != http.StatusOK {
+		t.Fatalf("DELETE override: %d %s", rr.Code, rr.Body.String())
+	}
+	if h.inv.reg(regSlotTableAddr) != 0 {
+		t.Fatal("the override is still on the inverter")
+	}
+	if g := readSchedule(t, h).Groups[5]; g.ExportLimitW != nil {
+		t.Fatalf("the unreadable block is still shown: %+v", g)
+	}
+}
+
+// TestScheduleRevisionNotQueued: with the inverter offline, a save with a
+// revision is refused and never lands later, unseen by its sender.
+func TestScheduleRevisionNotQueued(t *testing.T) {
+	h := liveHarness(t)
+	read := readSchedule(t, h)
+	h.gw.SetFlow("")
+	checkProblem(t, h.do(t, httpPut, pathSchedule, RoleStandard, edited(read, tm1300)), http.StatusServiceUnavailable, "inverter_offline")
+	if p := h.gw.Pending(); len(p) != 0 {
+		t.Fatalf("queued: %+v", p)
+	}
+}
+
+// TestConflictKeepsNewerRegisters: a register recorded while the gateway
+// was reading (a cloud write) is newer than what it read.
+func TestConflictKeepsNewerRegisters(t *testing.T) {
+	h := newHarness(t)
+	h.st.RecordRegisters(testBase.Add(time.Second), 48011, []uint16{7})
+	h.srv.recordConflict(gateway.Result{SentAt: testBase, Registers: []gateway.RegisterValue{{Addr: 48010, Value: 1}, {Addr: 48011, Value: 2}, {Addr: 48012, Value: 3}}})
+	for addr, want := range map[int]int{48010: 1, 48011: 7, 48012: 3} {
+		if v, _, _, _ := h.st.RegisterRead(addr); v != want {
+			t.Errorf("%d: %d, want %d", addr, v, want)
+		}
+	}
+}
+
+// TestOverrideRefusedAfterConflict: the table read after a conflict has
+// no place for the override. The last event must not show it running.
+func TestOverrideRefusedAfterConflict(t *testing.T) {
+	h := liveHarness(t)
+	h.st.OnRegisterReadChange(func([]int) { h.srv.publishState(SectionSchedule) }) // as the service does
+	for k := range 8 {
+		h.inv.setReg(regSlotTableAddr+10*k, 1) // every group in use
+		if k != 1 && k != 3 && k != 5 {
+			for i, v := range []int{1, 2 << 8, 3 << 8, 1, 100<<8 | 10, 10, 0} {
+				h.inv.setReg(regSlotTableAddr+10*k+i, v)
+			}
+		}
+	}
+	sub := h.bus.Subscribe()
+	defer sub.Close()
+	h.clk.advance(time.Second)
+	checkProblem(t, h.do(t, httpPut, pathOverride, RoleStandard, overrideBody(testBase.Add(30*time.Minute), 30)), http.StatusConflict, "override_no_group")
+	var last *State
+	for len(sub.Events()) > 0 {
+		if ev, ok := (<-sub.Events()).Data.(ConfigEvent); ok {
+			last = &ev.State
+		}
+	}
+	if last == nil || last.ScheduleOverride != nil {
+		t.Fatalf("the last config event: %+v, want one without an override", last)
 	}
 }

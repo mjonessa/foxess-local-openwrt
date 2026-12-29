@@ -117,12 +117,21 @@ table as last polled, up to 5 minutes old.
   the inverter's panel is seen too. Another table: `409
   schedule_changed`, nothing written, nothing on the write budget, no
   alert. The registers just read go to the store, so the client's next
-  `GET /state` has the change. A write whose values the inverter already
+  `GET /state` has the change. A parameter block the inverter no longer
+  serves is a conflict too, and is forgotten: the next revision leaves it
+  out, where a failure would keep an override from ever ending. A write whose values the inverter already
   holds succeeds whatever the revision: a retry after a lost answer
   undoes nothing.
 - **Optional.** Without a `revision` the write replaces whatever is
   there, as before: existing clients keep working. One that is not a
   revision is refused, never ignored.
+- **Never queued.** With no inverter session a write with a revision is
+  `503 inverter_offline`, and one waiting behind a poll read fails with
+  its session: on the next one it could conflict with nobody there to be
+  told. (Without a revision it is queued, as before.)
+- **Sent back as read.** `PUT /schedule` takes the schedule exactly as
+  `GET /state` shows it: `default` is ignored, and a window without a
+  from-PV flag of its own may repeat the held one.
 - **The override** always writes over the table it was planned on. After
   a conflict it is planned once more, on the table just read; a second
   one is the caller's `409`. An end that finds its group taken by
@@ -143,11 +152,17 @@ table as last polled, up to 5 minutes old.
 **Traces**: `internal/gateway::TestScheduleRevision`,
 `TestScheduleExpectHolds`, `TestScheduleExpectStale`,
 `TestScheduleExpectAlreadyHeld`, `TestScheduleExpectStaleMode`,
-`TestExpectValidated`; `internal/api::TestScheduleRevisionTwoClients`,
+`TestScheduleExpectNeverQueues`, `TestScheduleExpectStaleFlushes`,
+`TestScheduleExpectUnreadableBlock`, `TestExpectValidated`;
+`internal/store::TestForgetRegisters`;
+`internal/api::TestScheduleRevisionTwoClients`,
 `TestScheduleRevisionChains`, `TestScheduleRevisionSeesTheInverter`,
 `TestScheduleWithoutRevision`, `TestScheduleSaveAfterOverrideEnds`,
-`TestOverrideKeepsConcurrentChange`, `TestOverrideEndLeavesATakenGroup`;
-`cmd/foxess-local::TestGwObsReadsPublishNothing`.
+`TestOverrideKeepsConcurrentChange`, `TestOverrideEndLeavesATakenGroup`,
+`TestOverrideEndsWithoutAnUnreadableBlock`,
+`TestOverrideRefusedAfterConflict`, `TestScheduleVerbatimRoundTrip`,
+`TestScheduleRevisionNotQueued`, `TestConflictKeepsNewerRegisters`,
+`TestSectionsOf`; `cmd/foxess-local::TestGwObsReadsPublishNothing`.
 
 ### D-030: Notices from automations, and a kept list of every notice
 **Context** (owner, 2026-11-21): a sidecar should tell the owner what it

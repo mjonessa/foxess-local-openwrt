@@ -209,10 +209,32 @@ func (g *Gateway) SetFlow(connID string) {
 		return
 	}
 	if g.rt != nil {
-		g.failCommandLocked(g.rt, "flow lost")
+		g.failCommandLocked(g.rt, flowLost)
 	}
+	g.dropExpectingLocked()
 	g.flow = connID
 	g.flushLocked()
+}
+
+// flowLost is the Detail of a command its session took with it.
+const flowLost = "flow lost"
+
+// dropExpectingLocked fails the queued commands with an Expect (behind a
+// poll read) when their session ends: on the next one, nobody would be
+// there to be told of a conflict.
+func (g *Gateway) dropExpectingLocked() {
+	var kept, dropped []*rtCommand
+	for _, rt := range g.queued {
+		if rt.cmd.Expect != "" {
+			dropped = append(dropped, rt)
+		} else {
+			kept = append(kept, rt)
+		}
+	}
+	g.queued = kept
+	for _, rt := range dropped {
+		g.failCommandLocked(rt, flowLost)
+	}
 }
 
 // HasFlow reports whether an inverter flow is active.
@@ -228,7 +250,9 @@ func (g *Gateway) HasFlow() bool {
 // where an operator command queues (it starts when the read completes) —
 // a clock value is refused like any other clash instead: it is only
 // worth sending now, so its sender re-aims and retries rather than land
-// it late. A poll (OriginPoll) never queues: no flow → ErrNoFlow, anything in
+// it late. A command with an Expect is not queued without a flow either
+// (ErrNoFlow): its sender must learn of a conflict, to redo its change.
+// A poll (OriginPoll) never queues: no flow → ErrNoFlow, anything in
 // flight → ErrInFlight. It returns the command id.
 func (g *Gateway) Submit(ctx context.Context, c Command) (string, error) {
 	if err := g.admit(ctx, c); err != nil {
@@ -243,8 +267,8 @@ func (g *Gateway) Submit(ctx context.Context, c Command) (string, error) {
 		}
 	}
 	poll := c.Origin == OriginPoll
-	if (poll || c.Kind == KindClock) && g.flow == "" {
-		return "", ErrNoFlow // a poll and a clock value are only worth sending now
+	if (poll || c.Kind == KindClock || c.Expect != "") && g.flow == "" {
+		return "", ErrNoFlow // only worth sending now
 	}
 	if poll && g.rt != nil {
 		return "", fmt.Errorf("%w: %s", ErrInFlight, g.rt.id)
@@ -347,7 +371,8 @@ func (g *Gateway) startLocked(rt *rtCommand) error {
 		return err
 	}
 	rt.status = StatusInFlight
-	rt.lastActivity = g.clock()
+	rt.startedAt = g.clock()
+	rt.lastActivity = rt.startedAt
 	g.rt = rt
 	return nil
 }

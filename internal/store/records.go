@@ -165,6 +165,19 @@ func (s *Store) recordRegs(ts time.Time, addr int, vals []uint16) []int {
 	return changed
 }
 
+// forgetItem drops registers from the durable copy.
+type forgetItem struct{ addrs []int }
+
+// ForgetRegisters drops registers the inverter no longer serves: their
+// last values say nothing about it any more.
+func (s *Store) ForgetRegisters(addrs []int) {
+	if !s.checkOpen("ForgetRegisters") {
+		return
+	}
+	s.view.forgetRegs(addrs)
+	s.enqueue(forgetItem{addrs: addrs})
+}
+
 // pollPrecedence is how long a register-poll sample outranks the 150 B
 // tele frame: the poll is measured and carries the EPS port; the frame
 // is the cloud's model without it (the cloud's serial query switches it
@@ -488,6 +501,13 @@ func (s *Store) applyItem(tx *sql.Tx, it writeItem) error {
 		return applyTele(tx, v.connID, v.ts, v.tele)
 	case regItem:
 		return applyRegs(tx, v)
+	case forgetItem:
+		for _, a := range v.addrs {
+			if _, err := tx.Exec(`DELETE FROM registers WHERE addr = ?`, a); err != nil {
+				return err
+			}
+		}
+		return nil
 	case socEstItem:
 		_, err := tx.Exec(`UPDATE telemetry SET soc_est = ? WHERE conn_id = ? AND ts = ?`,
 			v.centi, v.connID, encTS(v.ts))

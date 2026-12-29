@@ -32,7 +32,9 @@ version; anything else bumps the patch version.
   meantime: the web UI's save is refused and says so, with your edits
   still on the page. API and MCP clients get the same by sending back
   the schedule's new `revision` (`409 schedule_changed`); without it,
-  `PUT /schedule` works as before.
+  `PUT /schedule` works as before. With the inverter offline, a save
+  that carries one is refused instead of waiting to be sent.
+- `PUT /schedule` takes the schedule exactly as `GET /state` shows it.
 
 ### Changed
 
@@ -74,6 +76,8 @@ version; anything else bumps the patch version.
 - Starting or ending a schedule override no longer undoes a schedule
   change made in the FoxESS app or on the inverter in the last few
   minutes.
+- Open pages and event-stream clients learn at once when only a window's
+  import or export limit changed.
 - A full or failing disk no longer loses what was waiting to be written.
   Records wait in memory (up to 10,000) and are written once there is
   room, and old raw data is discarded at once instead of within the

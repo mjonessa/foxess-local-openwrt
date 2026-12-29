@@ -27,6 +27,9 @@ type Result struct {
 	// Conflict: failed because the inverter's table is no longer the one
 	// the command expected (Command.Expect); nothing was written.
 	Conflict bool
+	// Unreadable: on a Conflict, the registers the expected revision
+	// covers that the inverter refused to read.
+	Unreadable []int
 	// Revision is the table's revision after an acked command that had
 	// an Expect: the next edit's.
 	Revision string
@@ -36,6 +39,7 @@ type Result struct {
 	// SentAt / AnsweredAt: when the last read request went to the session
 	// and when its answer came back (KindRead, acked) — the inverter
 	// sampled the registers between them (the clock estimate's bounds).
+	// On a Conflict: when its reads began and ended.
 	SentAt, AnsweredAt time.Time
 	// Refused: the write the inverter refused with a Modbus exception
 	// (failed commands only; nil for every other failure).
@@ -140,7 +144,8 @@ func terminal(s Status) bool {
 func (rt *rtCommand) result() Result {
 	res := Result{ID: rt.id, Kind: rt.cmd.Kind, Origin: rt.cmd.Origin, Status: rt.status, Detail: rt.detail, Unchanged: rt.unchanged, Refused: rt.refused, Conflict: rt.conflict}
 	if rt.conflict {
-		res.Registers = scheduleRegisters(rt.current)
+		res.Registers, res.Unreadable = scheduleRegisters(rt.current), rt.unreadable
+		res.SentAt, res.AnsweredAt = rt.startedAt, rt.readAnsweredAt
 	}
 	if rt.status == StatusAcked {
 		res.Revision = rt.revision

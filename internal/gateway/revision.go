@@ -119,6 +119,25 @@ func (c Command) revisionIn(cur map[uint16]uint16) string {
 	}, blocks)
 }
 
+// skipUnreadable notes the pending read's registers as unreadable when
+// only the expected revision needs them; false when the write does. The
+// revision cannot match without them: the command ends as a conflict,
+// and a revision made without that block can.
+func (rt *rtCommand) skipUnreadable() bool {
+	if len(rt.reads) == 0 || rt.cmd.Kind != KindSchedule {
+		return false
+	}
+	r := rt.reads[0]
+	k := (r.addr - groupParamBase) / groupParamStride
+	if r.addr < groupParamBase || !rt.cmd.expects(k) || len(slotLimitPatches(rt.cmd, k)) > 0 {
+		return false
+	}
+	for i := range r.cnt {
+		rt.unreadable = append(rt.unreadable, r.addr+i)
+	}
+	return true
+}
+
 // scheduleRegisters are the schedule's registers among a command's
 // reads, without the mirror blocks.
 func scheduleRegisters(read []RegisterValue) []RegisterValue {

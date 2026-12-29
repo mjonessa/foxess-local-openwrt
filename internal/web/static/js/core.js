@@ -901,10 +901,14 @@ const ROUTE_SECTIONS = {
   "device": ["identity"],
 };
 
+// unsaved: the schedule form has edits that were not saved
+function unsaved() {
+  return !!byId("sched-dirty")?.classList.contains("warn");
+}
+
 // editing: an unsaved edit on the page (never re-rendered away)
 export function editing() {
-  const dirty = byId("sched-dirty");
-  if (dirty?.classList.contains("warn")) return true;
+  if (unsaved()) return true;
   const a = document.activeElement;
   return !!a && byId("view").contains(a) && a.matches("input, select, textarea");
 }
@@ -990,7 +994,7 @@ async function refreshState() {
   if (!resp.ok) return;
   S.state = await resp.json();
   hooks.paintDeviceBanner();
-  if (!editing()) hooks.render();
+  if (!unsaved()) hooks.render();
 }
 
 // ---------- online / forward state (header) ----------

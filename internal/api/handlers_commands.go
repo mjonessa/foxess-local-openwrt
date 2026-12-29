@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -137,6 +138,15 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 		writeProblem(w, http.StatusBadRequest, badField("body", err.Error()))
 		return
 	}
+	held, _, err := s.storedSchedule()
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	// the table alone omits the window limits and PV use: without the
+	// parameter blocks every held limit would read "none"
+	s.groupParams(held.Groups)
+	dropHeldPV(req.Groups, held.Groups)
 	params, readBack, p := validateSchedule(req)
 	if p == nil {
 		p = checkRevision(req)
@@ -151,10 +161,7 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 	// the audit row names what the save changed, not just the registers
 	// it wrote: diff against the table the store knew before the write
 	summary := "schedule push (48000 enabled, 48010 x80)"
-	if held, _, err := s.storedSchedule(); err == nil && len(held.Groups) > 0 {
-		// the table alone omits the window export limits: the diff needs
-		// them from the parameter block, or every held limit reads "none"
-		s.groupParams(held.Groups)
+	if len(held.Groups) > 0 {
 		if d := scheduleChangeSummary(held, readBack, req.Groups); d != "" {
 			summary = "schedule push: " + d
 		}
@@ -310,23 +317,30 @@ func (s *Server) commandWorker(ctx context.Context, tk Token, cmd gateway.Comman
 		confirmed = confirmedOf(out.res)
 	}
 	if out.res.Conflict {
-		s.recordRead(out.res.Registers)
+		s.recordConflict(out.res)
 	}
 	s.auditCommand(tk, auditSummary(summary, out.res), confirmed)
 	done <- out
 }
 
-// recordRead keeps registers the gateway read in the store, as a
-// settings poll would: after a conflict, the next GET /state has the
-// table that caused it instead of the one last polled.
-func (s *Server) recordRead(regs []gateway.RegisterValue) {
-	now := s.clock()
+// recordConflict keeps the table that caused a conflict in the store, as
+// a settings poll would: the next GET /state has it instead of the one
+// last polled. A register recorded since the reads began (a cloud write)
+// is newer and stays; one the inverter no longer serves is forgotten.
+func (s *Server) recordConflict(res gateway.Result) {
+	if len(res.Unreadable) > 0 {
+		s.st.ForgetRegisters(res.Unreadable)
+	}
+	regs := slices.DeleteFunc(res.Registers, func(rv gateway.RegisterValue) bool {
+		_, ts, ok, err := s.st.RegisterRead(int(rv.Addr))
+		return err == nil && ok && ts.After(res.SentAt)
+	})
 	for len(regs) > 0 {
 		vals := []uint16{regs[0].Value}
 		for len(vals) < len(regs) && int(regs[len(vals)].Addr) == int(regs[0].Addr)+len(vals) {
 			vals = append(vals, regs[len(vals)].Value)
 		}
-		s.st.RecordRegisters(now, int(regs[0].Addr), vals)
+		s.st.RecordRegisters(res.SentAt, int(regs[0].Addr), vals)
 		regs = regs[len(vals):]
 	}
 }
@@ -570,6 +584,29 @@ type scheduleGroupReq struct {
 	// PV is the window's from-PV power flag (57000+50·(k−1) r6:
 	// true = 20000, false = 0). Absent keeps what the inverter holds.
 	PV *bool `json:"pv,omitempty"`
+	// Default is read-only: taken, and ignored, so that a schedule can be
+	// sent back as GET /state shows it.
+	Default *bool `json:"default,omitempty"`
+}
+
+// dropHeldPV leaves out the from-PV flag of a window that takes none when
+// it only repeats what the inverter holds: a schedule sent back as it was
+// read changes nothing there. A changed one is still refused.
+func dropHeldPV(groups []scheduleGroupReq, held []ScheduleGroup) {
+	for i := range groups {
+		g := &groups[i]
+		if g.PV == nil || isForceMode(g.WorkMode) || i >= len(held) || held[i].PV == nil {
+			continue
+		}
+		if *g.PV == *held[i].PV {
+			g.PV = nil
+		}
+	}
+}
+
+// isForceMode: the modes with an after-cutoff action and a from-PV flag.
+func isForceMode(mode string) bool {
+	return mode == workModeForceCharge || mode == workModeForceDischarge || mode == workModeVPPDischarge
 }
 
 // exportLimitNone is a window's "no export limit" (the cloud's value).
@@ -960,7 +997,7 @@ func importParam(prefix string, k int, imp *int, params map[gateway.Param]int, o
 // held words — a VPP window can hold a from-PV word outside 0 / 20000
 // (greptile P1, 2026-12-20).
 func afterCutoffPVParam(prefix string, k int, g scheduleGroupReq, params map[gateway.Param]int) *problem {
-	force := g.WorkMode == workModeForceCharge || g.WorkMode == workModeForceDischarge || g.WorkMode == workModeVPPDischarge
+	force := isForceMode(g.WorkMode)
 	if g.AfterCutoff != nil && !force {
 		return badFieldPtr(prefix+".after_cutoff", "only force-charge, force-discharge and VPP discharge windows accept it")
 	}

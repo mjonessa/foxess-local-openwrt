@@ -467,6 +467,10 @@ func (s *Server) commitOverride(ctx context.Context, tk Token, cur, next *schedO
 				slog.Error("override: previous state not restored", "err", err)
 			}
 		}
+		if resp.conflict {
+			// the table just read was announced while next was stored
+			s.publishState(SectionSchedule)
+		}
 		return resp
 	}
 	next.Written = s.clock()

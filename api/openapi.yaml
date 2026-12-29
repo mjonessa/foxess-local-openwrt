@@ -472,6 +472,9 @@ paths:
         table. The answer to a write with a `revision` carries the new one,
         for the next edit. A repeat of a write that had already landed
         succeeds. A `revision` that is not one is `400 invalid_value`.
+        With the inverter offline, a write with a `revision` is refused
+        (`503 inverter_offline`) and not queued; one without stays queued
+        for up to 5 minutes.
 
         **Write gate (C-008):** the inverter must be identified and the
         feature's register encoding trusted for it. Refusals: `501
@@ -625,7 +628,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          $ref: '#/components/responses/CommandInFlight'
+          description: A command is in flight (`command_in_flight`), or the schedule kept changing while the group was cleared (`schedule_changed`, nothing written; try again)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '429':
           $ref: '#/components/responses/TooManyWrites'
         '502':
@@ -3113,9 +3120,9 @@ components:
           type: boolean
           readOnly: true
           description: >-
-            The default group (GET only): the enabled 00:00–23:59 group, the
-            FoxESS app's "remaining time" mode — what runs outside every other
-            window.
+            The default group: the enabled 00:00–23:59 group, the FoxESS
+            app's "remaining time" mode — what runs outside every other
+            window. PUT /schedule ignores it.
         after_cutoff:
           type: string
           enum: [standby, self-use]
@@ -3152,7 +3159,8 @@ components:
             Force groups: whether the group charges (force charge) or
             discharges with solar. Absent until read, or while the held word
             is outside 0 / 20000 (no boolean value representable). PUT
-            /schedule sets it on a force window; absent keeps what the
+            /schedule sets it on a force window (another window may only
+            repeat what the inverter holds); absent keeps what the
             inverter holds.
     FrameDirection:
       type: string

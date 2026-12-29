@@ -98,6 +98,15 @@ type fakeInverter struct {
 	// wrote: called with each write, which cur then keeps (follow; nil:
 	// writes are acknowledged and forgotten).
 	wrote func(addr int, vals []uint16)
+	// noRead: a read starting at this register is refused (refuseRead).
+	noRead map[int]bool
+}
+
+// refuseRead makes the inverter answer a read at addr with exception 2.
+func (f *fakeInverter) refuseRead(addr int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.noRead = map[int]bool{addr: true}
 }
 
 // follow makes the inverter keep what is written to it, and tells f
@@ -183,7 +192,11 @@ func (f *fakeInverter) echo(fr frame.Frame) []byte {
 		f.corruptFn06 = false
 	}
 	code, refused := f.refuse[mb.Addr]
+	noRead := f.noRead[mb.Addr]
 	f.mu.Unlock()
+	if noRead && mb.Fn == 0x03 {
+		return []byte{0x01, mb.Fn | 0x80, 2}
+	}
 	if refused && (mb.Fn == 0x06 || mb.Fn == 0x10) {
 		return []byte{0x01, mb.Fn | 0x80, code}
 	}

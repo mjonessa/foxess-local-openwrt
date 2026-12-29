@@ -16,6 +16,7 @@ type rtCommand struct {
 	id           string
 	cmd          Command
 	enqAt        time.Time
+	startedAt    time.Time // its first frame was injected
 	lastActivity time.Time // last device response (the inFlightTTL base)
 	status       Status
 	detail       string
@@ -40,6 +41,9 @@ type rtCommand struct {
 	// table's once the command is acked (Result)
 	conflict bool
 	revision string
+	// unreadable: registers only the expected revision needs, which the
+	// inverter refused to read (Result.Unreadable)
+	unreadable []int
 	// counted: the write phase is on the budget (once per command, not
 	// per paced frame)
 	counted bool
@@ -99,6 +103,9 @@ func (g *Gateway) ackEchoLocked(rt *rtCommand, echo frame.Frame) error {
 	}
 	if p[1]&exceptionBit != 0 && len(p) >= 3 {
 		code := int(p[2])
+		if len(rt.writes) == 0 && rt.skipUnreadable() {
+			return g.readAnsweredLocked(rt)
+		}
 		if len(rt.writes) == 0 {
 			// the read phase: the probe's "register not supported"
 			return fmt.Errorf("%w %d (%s; fn %#02x)", ErrModbusException, code, exceptionName(code), p[1]&^exceptionBit)
@@ -172,14 +179,20 @@ func (g *Gateway) ackReadLocked(rt *rtCommand, p []byte) error {
 		return fmt.Errorf("%w: read response bc=%d does not match pending read @%d x%d",
 			ErrEchoMismatch, bc, req.addr, req.cnt)
 	}
-	rt.lastActivity = g.clock()
-	rt.readAnsweredAt = rt.lastActivity
-	rt.reads = rt.reads[1:]
 	for i := range req.cnt {
 		v := int(p[3+2*i])<<byteShift | int(p[4+2*i])
 		//nolint:gosec // G115: register address within the schedule block set.
 		rt.current = append(rt.current, RegisterValue{Addr: uint16(req.addr + i), Value: uint16(v)})
 	}
+	return g.readAnsweredLocked(rt)
+}
+
+// readAnsweredLocked goes on after the oldest pending read was answered:
+// the next read, or the end of the read phase.
+func (g *Gateway) readAnsweredLocked(rt *rtCommand) error {
+	rt.lastActivity = g.clock()
+	rt.readAnsweredAt = rt.lastActivity
+	rt.reads = rt.reads[1:]
 	if len(rt.reads) > 0 {
 		return g.injectReadLocked(rt) // the next read, now this one is answered
 	}

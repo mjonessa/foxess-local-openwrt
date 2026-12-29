@@ -1,11 +1,38 @@
 package store
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/nicois/prox/pkg/capture"
 )
+
+// TestForgetRegisters: a forgotten register is unknown at once, and
+// still is after a restart; the others stay.
+func TestForgetRegisters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	s, err := Open(path, testVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RecordRegisters(testBase, 57250, []uint16{2, 1, 34464})
+	s.ForgetRegisters([]int{57250, 57251})
+	for range 2 {
+		for addr, want := range map[int]bool{57250: false, 57251: false, 57252: true} {
+			if _, _, ok, err := s.RegisterRead(addr); err != nil || ok != want {
+				t.Errorf("@%d: known %v (%v), want %v", addr, ok, err, want)
+			}
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if s, err = Open(path, testVersion); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = s.Close()
+}
 
 // TestRecordRegistersLatest: a register block read lands per address;
 // a later read of the same address replaces the earlier one.

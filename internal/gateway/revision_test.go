@@ -253,3 +253,129 @@ func TestExpectValidated(t *testing.T) {
 		t.Errorf("a revision on a work mode: %v", err)
 	}
 }
+
+// TestScheduleExpectNeverQueues: a write that expects a table is only
+// made while its sender can be told how it ended. With no session it is
+// refused; one waiting behind a poll read fails with the session.
+func TestScheduleExpectNeverQueues(t *testing.T) {
+	clk := &vclock{now: fixedNow()}
+	gw, inj := newWearGW(t, clk, WithSkipUnchanged())
+	c := baseSchedule()
+	c.Expect = deviceOf(1).revision()
+
+	if _, err := gw.Submit(context.Background(), pollRead()); err != nil {
+		t.Fatal(err)
+	}
+	id, err := gw.Submit(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw.SetFlow("")
+	if res := waitRes(t, gw, id); res.Status != StatusFailed || res.Conflict {
+		t.Fatalf("waiting when the session ended: %+v, want failed", res)
+	}
+	if _, err := gw.Submit(context.Background(), c); !errors.Is(err, ErrNoFlow) {
+		t.Fatalf("with no session: %v, want ErrNoFlow", err)
+	}
+	sent := len(inj.injected())
+	gw.SetFlow("c2")
+	if n := len(inj.injected()); n != sent {
+		t.Fatalf("the next session got %d frames of a refused write", n-sent)
+	}
+}
+
+// TestScheduleExpectStaleFlushes: a command waiting behind a stale write
+// starts once that one is refused.
+func TestScheduleExpectStaleFlushes(t *testing.T) {
+	clk := &vclock{now: fixedNow()}
+	gw, inj := newWearGW(t, clk, WithSkipUnchanged())
+	d := deviceOf(1)
+	poll, err := gw.Submit(context.Background(), pollRead())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := baseSchedule()
+	c.Expect = d.revision()
+	setSlot(&c, 1, SlotEnd, 0x0C00)
+	stale, err := gw.Submit(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := gw.Submit(context.Background(), baseSchedule())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d[regSlotTable+slotRegs+slotEnd]++
+	if err := ack(gw, poll, readRespPDU(pollRead().Params[ParamCount], nil)); err != nil {
+		t.Fatal(err)
+	}
+	reads := len(scheduleReads(c))
+	for i, r := range scheduleReads(c) {
+		if err := ack(gw, stale, readRespPDU(r.cnt, d.block(r))); err != nil {
+			t.Fatalf("answer %d: %v", i, err)
+		}
+	}
+	if res := waitRes(t, gw, stale); !res.Conflict {
+		t.Fatalf("%+v, want a conflict", res)
+	}
+	if st, ok := pendingStatus(gw, next); !ok || st != StatusInFlight {
+		t.Fatalf("the waiting command: %v %v, want in flight", st, ok)
+	}
+	if n := len(inj.injected()); n != 1+reads+1 {
+		t.Fatalf("%d frames, want the poll, %d reads and the next command's first", n, reads)
+	}
+}
+
+// block is the inverter's answer to one read.
+func (d device) block(r readReq) map[int]uint16 {
+	vals := map[int]uint16{}
+	for i := range r.cnt {
+		vals[i] = d[r.addr+i]
+	}
+	return vals
+}
+
+// refusing answers c's reads, the one at addr with exception 2, until the
+// command ends.
+func (d device) refusing(t *testing.T, gw *Gateway, id string, c Command, addr int) Result {
+	t.Helper()
+	for _, r := range scheduleReads(c) {
+		answer := readRespPDU(r.cnt, d.block(r))
+		if r.addr == addr {
+			answer = []byte{fnUnit, fnRead | exceptionBit, 2}
+		}
+		if ack(gw, id, answer) != nil {
+			break // the refusal ended it
+		}
+	}
+	return waitRes(t, gw, id)
+}
+
+// TestScheduleExpectUnreadableBlock: the inverter no longer serves a
+// parameter block the revision covers. The table cannot be the expected
+// one, so it is a conflict that names the block's registers, not a
+// failure every retry would meet again.
+func TestScheduleExpectUnreadableBlock(t *testing.T) {
+	clk := &vclock{now: fixedNow()}
+	gw, _ := newWearGW(t, clk, WithSkipUnchanged())
+	d := deviceOf(1, 6)
+	c := baseSchedule()
+	c.Expect = d.revision()
+	setSlot(&c, 1, SlotEnd, 0x0C00)
+	id, err := gw.Submit(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := d.refusing(t, gw, id, c, groupParamAddr(5))
+	if !res.Conflict || len(res.Unreadable) != groupParamRegs || res.Unreadable[0] != groupParamAddr(5) {
+		t.Fatalf("%+v, want a conflict naming group 6's block", res)
+	}
+
+	setSlot(&c, 6, SlotExportLimit, 0) // now the write itself needs the block
+	if id, err = gw.Submit(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if res := d.refusing(t, gw, id, c, groupParamAddr(5)); res.Status != StatusFailed || res.Conflict {
+		t.Fatalf("%+v, want the inverter's refusal", res)
+	}
+}

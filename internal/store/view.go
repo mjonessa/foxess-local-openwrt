@@ -117,6 +117,15 @@ func (v *view) setRegs(ts time.Time, addr int, vals []uint16) []int {
 	return changed
 }
 
+// forgetRegs drops registers.
+func (v *view) forgetRegs(addrs []int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, a := range addrs {
+		delete(v.regs, a)
+	}
+}
+
 // setPayload records the newest payload of a frame class.
 func (v *view) setPayload(class frame.Kind, ts time.Time, p []byte) {
 	v.mu.Lock()
