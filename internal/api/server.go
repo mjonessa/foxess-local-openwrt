@@ -177,9 +177,13 @@ type Server struct {
 	// on first use (wakeChan): a goroutine waiting on a channel made
 	// outside its synctest bubble stops the bubble's virtual time, and
 	// the e2e tests build the server before the bubble starts.
-	ovMu    sync.Mutex
-	ovWakeM sync.Mutex
-	ovWake  chan struct{}
+	ovMu sync.Mutex
+	// profMu guards the schedule profiles (D-041), kept once read.
+	profMu     sync.Mutex
+	profiles   []ScheduleProfile
+	profLoaded bool
+	ovWakeM    sync.Mutex
+	ovWake     chan struct{}
 	// notices queues automations' notices (D-030; WithNotifier); nil:
 	// not offered. noticeSent is each token's sends in the last hour.
 	notices NoticeSender
@@ -294,6 +298,7 @@ func (s *Server) commandRoutes(mux *http.ServeMux) {
 	s.handle(mux, "GET /api/v1/schedule/override", s.protect(RoleReadOnly, s.handleOverrideGet))
 	s.handle(mux, "PUT /api/v1/schedule/override", s.protect(RoleStandard, s.handleOverridePut))
 	s.handle(mux, "DELETE /api/v1/schedule/override", s.protect(RoleStandard, s.handleOverrideDelete))
+	s.profileRoutes(mux)
 	s.handle(mux, "GET /api/v1/notices", s.protect(RoleReadOnly, s.handleNoticesGet))
 	s.handle(mux, "GET /api/v1/battery/full-charges", s.protect(RoleReadOnly, s.handleFullCharges))
 	s.handle(mux, "POST /api/v1/notices", s.protect(RoleStandard, s.handleNoticePost))
@@ -481,6 +486,8 @@ type problem struct {
 	// InverterException: command_failed because the inverter refused a
 	// write — its Modbus exception code.
 	InverterException *int `json:"inverter_exception,omitempty"`
+	// Until: override_active — when the running override ends.
+	Until *time.Time `json:"until,omitempty"`
 }
 
 // fieldError is one 400 detail (the spec's errors[] entries).

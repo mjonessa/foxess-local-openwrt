@@ -15,6 +15,9 @@ const (
 	// SectionActiveMode: only the running mode changed — the time moved
 	// into or out of a schedule window (RunActiveMode).
 	SectionActiveMode = "active-mode"
+	// SectionScheduleProfiles: a schedule profile was created, changed or
+	// deleted (GET /schedule/profiles).
+	SectionScheduleProfiles = "schedule-profiles"
 )
 
 // Identity registers (the model string 30000 ×15, the versions

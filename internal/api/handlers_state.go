@@ -268,6 +268,9 @@ type State struct {
 	WriteBudget map[string]WriteBudget `json:"write_budget"`
 	// ScheduleOverride is the active schedule override (D-029); null when none.
 	ScheduleOverride *ScheduleOverride `json:"schedule_override"`
+	// ScheduleProfile is the schedule profile whose windows the inverter
+	// holds (D-041); null when none.
+	ScheduleProfile *ProfileRef `json:"schedule_profile"`
 	// Present is which optional power sources the site has.
 	Present Present `json:"present"`
 	// Meter2Label is what the second CT measures (setting
@@ -424,7 +427,7 @@ func (s *Server) buildState(st store.State) (State, error) {
 		return State{}, err
 	}
 	body.ActiveMode = s.activeModeNow(body.Schedule, body.WorkMode)
-	body.ScheduleOverride = s.currentOverride()
+	body.ScheduleOverride, body.ScheduleProfile = s.currentOverride(), s.runningProfile(body.Schedule)
 
 	mode, _, err := s.fwd.Get()
 	if err != nil {
