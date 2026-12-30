@@ -5,7 +5,7 @@
 import { CODE_TEXT, S, apiFetch, byId, confirmDlg, editing, esc, fmtTime, problemOf, setBusy, toast } from "./core.js";
 import { hooks } from "./hooks.js";
 import { tr } from "./i18n.js";
-import { changes, draftGroups } from "./profileform.js";
+import { changes, draftGroups, withoutWindow } from "./profileform.js";
 import { SCHED_TEXT, fmtLimitW } from "./schedule.js";
 
 /** @type {any[]} */
@@ -81,11 +81,13 @@ async function failed(resp) {
 }
 
 // store saves the form's windows as a profile. Defining one never writes
-// to the inverter; the form is filled from the profile being saved, so
-// a running override's window is not in it.
+// to the inverter. The live Schedule form marks the override's group; that
+// window is not the owner's, so it is left out (a no-op when the form was
+// filled from the profile being edited: no group is marked there).
 async function store(method, path, name, description) {
   const f = byId("schedule-form");
   let { groups } = hooks.scheduleBody(f, true);
+  for (const el of f.querySelectorAll("[data-override]")) groups = withoutWindow(groups, Number(el.dataset.group), el.dataset.override);
   const resp = await apiFetch(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, description, groups }) });
   if (!resp.ok) return failed(resp);
   const p = await resp.json();
