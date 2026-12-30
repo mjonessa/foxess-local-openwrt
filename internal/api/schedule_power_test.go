@@ -171,3 +171,64 @@ func TestOverSchedulePower(t *testing.T) {
 		t.Error("switched on: want it refused")
 	}
 }
+
+// lowPowerHarness is liveHarness with an inverter that accepts 5000 W:
+// the owner's force groups (2 and 4) are above that.
+func lowPowerHarness(t *testing.T) *harness {
+	t.Helper()
+	h := liveHarness(t)
+	h.srv.powerFor = func(string) *SchedulePower { return &SchedulePower{MaxW: 5000, Source: powerFromModel} }
+	// the owner's groups use solar as the client sees it, the self-use one too
+	for _, k := range []int{1, 3, 5} {
+		h.seedRegs(testBase, groupParamBase+groupParamStride*k+gpPV, []uint16{pvChargeOnW})
+	}
+	return h
+}
+
+// TestOwnersGroupAboveTheMaximum: groups the inverter already holds above
+// its maximum block neither an edit of another group nor an override, and
+// stay as they are; changing one of them is refused.
+func TestOwnersGroupAboveTheMaximum(t *testing.T) {
+	h := lowPowerHarness(t)
+	table := readSchedule(t, h)
+	table.Groups[5].MinSocOnGridPct = 15
+	if rr := h.do(t, httpPut, pathSchedule, RoleStandard, table); rr.Code != http.StatusOK {
+		t.Fatalf("edit of group 6: %d %s", rr.Code, rr.Body.String())
+	}
+	ov := overrideBody(testBase.Add(30*time.Minute), 30)
+	for _, step := range []struct {
+		method string
+		body   any
+	}{{httpPut, ov}, {httpDelete, nil}} {
+		if rr := h.do(t, step.method, pathOverride, RoleStandard, step.body); rr.Code != http.StatusOK {
+			t.Fatalf("%s override: %d %s", step.method, rr.Code, rr.Body.String())
+		}
+	}
+	if w := h.inv.reg(regSlotTableAddr + 10 + 6); w != 10500 {
+		t.Fatalf("group 2's power is %d now, want the owner's 10500", w)
+	}
+	ov[fieldFdPwr] = 5001
+	checkPowerRefused(t, h, pathOverride, fieldFdPwr, ov)
+	checkPowerRefused(t, h, pathSchedule, "groups[1]."+fieldFdPwr, edited(readSchedule(t, h), tm1300))
+}
+
+// TestOverPowerOnAnOlderSchedule: the owner lowered a group's power after
+// the client read it. Its edit of another group is a conflict, which it
+// knows to solve, not a refusal of a group it never touched.
+func TestOverPowerOnAnOlderSchedule(t *testing.T) {
+	h := lowPowerHarness(t)
+	read := readSchedule(t, h)
+	h.seedRegs(testBase, regSlotTableAddr+10+6, []uint16{4000})
+	read.Groups[5].MinSocOnGridPct = 15
+	sent := len(h.inv.injected())
+	checkProblem(t, h.do(t, httpPut, pathSchedule, RoleStandard, read), http.StatusConflict, "schedule_changed")
+	if n := len(h.inv.injected()) - sent; n != 0 {
+		t.Fatalf("%d frames sent", n)
+	}
+	now := readSchedule(t, h)
+	now.Groups[5].MinSocOnGridPct = 15
+	now.Groups[3].Enabled = false
+	if rr := h.do(t, httpPut, pathSchedule, RoleStandard, now); rr.Code != http.StatusOK {
+		t.Fatalf("redone: %d %s", rr.Code, rr.Body.String())
+	}
+}

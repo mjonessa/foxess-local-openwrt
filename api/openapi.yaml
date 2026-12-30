@@ -461,7 +461,7 @@ paths:
         `502 command_failed` with `inverter_exception`). Where
         `identity.schedule_power` gives the inverter's own maximum, an
         enabled group's `fd_pwr_w` above it is `400 invalid_value` too,
-        unless the group is unchanged from the table the inverter holds.
+        unless the group is unchanged from the schedule in `GET /state`.
         A disabled group's values are not checked: it
         is written the way the cloud writes an unused group (00:00-00:00,
         self-use, max/min SoC 100/10, fd SoC 10, fd power 0), and the

@@ -60,6 +60,9 @@ func (s *Server) schedulePower() (*SchedulePower, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.powerFor != nil {
+		return s.powerFor(snap.Model), nil
+	}
 	return schedulePowerOf(snap.Model), nil
 }
 

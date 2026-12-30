@@ -153,6 +153,11 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 	}
 	if power != nil {
 		if p := overSchedulePower(req.Groups, held.Groups, power.MaxW); p != nil {
+			if req.staleAgainst(held) {
+				// the group may be as the client read it: it must read again
+				writeProblem(w, http.StatusConflict, scheduleChanged("the schedule has changed since it was read; nothing was written"))
+				return
+			}
 			writeProblem(w, http.StatusBadRequest, *p)
 			return
 		}
@@ -250,12 +255,7 @@ func (s *Server) commandOutcome(out workerOut, tk Token, summary string, readBac
 // It reports the real detail, not a timeout.
 func failedResponse(res gateway.Result) commandResponse {
 	if res.Conflict {
-		return commandResponse{status: http.StatusConflict, conflict: true, body: problem{
-			Title:   "Schedule changed",
-			Code:    "schedule_changed",
-			Applied: confirmedNo,
-			Detail:  res.Detail,
-		}}
+		return commandResponse{status: http.StatusConflict, conflict: true, body: scheduleChanged(res.Detail)}
 	}
 	detail := res.Detail
 	if detail == "" {
@@ -556,6 +556,18 @@ func (r scheduleRequest) expect() string {
 		return ""
 	}
 	return *r.Revision
+}
+
+// staleAgainst reports whether the request names another table than the
+// stored one.
+func (r scheduleRequest) staleAgainst(held Schedule) bool {
+	rev := r.expect()
+	return gateway.ValidRevision(rev) && held.Revision != "" && rev != held.Revision
+}
+
+// scheduleChanged is the 409 for a write made from another table.
+func scheduleChanged(detail string) problem {
+	return problem{Title: "Schedule changed", Code: "schedule_changed", Applied: confirmedNo, Detail: detail}
 }
 
 // checkRevision refuses a revision that is not one: a client that sends

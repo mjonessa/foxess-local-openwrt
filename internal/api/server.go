@@ -128,6 +128,9 @@ type Server struct {
 	noInverter func() bool
 	// clockKeeping is the clock syncer's state (WithClockKeeping).
 	clockKeeping func() siteclock.Status
+	// powerFor is a model's maximum schedule power (nil: the table of
+	// known models; tests set one below the general bound).
+	powerFor func(model string) *SchedulePower
 	// manualClockRetryGap is how long POST /clock/set waits between
 	// refusals while the gateway holds the slot behind a poll.
 	manualClockRetryGap time.Duration
