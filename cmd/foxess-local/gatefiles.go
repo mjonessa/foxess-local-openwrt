@@ -27,6 +27,8 @@ const gateFilesAnnounced = "notify.gate_files_announced"
 var gateRevisionWhy = map[int]string{
 	1: "the gate now loads at boot before the network has an address (older files failed there and cut the inverter off " +
 		"for about 5 minutes after every power cut, DEF-012), and a re-run of the installer re-applies the gate at once",
+	2: "the gate now drops connections other machines make straight to the inverter port, and the inverter's own DNS and " +
+		"NTP, which it does not need (ALLOW_DNS=1 or ALLOW_NTP=1 in gate.env brings them back)",
 }
 
 // installedGateRevision reads the installer's stamp: 0 when it is
@@ -63,8 +65,8 @@ func gateFilesFixFor(k platform.Kind, ver string) string {
 			"config.example.toml to the router as in INSTALL-OPENWRT.md, then run %s as root "+
 			"(it keeps your config and token, and re-applies the gate at once).", ver, platform.For(k).Reinstall)
 	}
-	return fmt.Sprintf("Re-run the installer from release %s: download installer.sh and the binary for this machine "+
-		"from that release, verify them as in INSTALL.md, then run `sudo bash installer.sh install` "+
+	return fmt.Sprintf("Re-run the installer from release %s: download installer.sh, the binary for this machine, SHA256SUMS and "+
+		"SHA256SUMS.minisig from that release into one directory, verify them as in INSTALL.md, then run `sudo bash installer.sh install` "+
 		"(it keeps your config and token, and re-applies the gate at once).", ver)
 }
 

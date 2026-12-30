@@ -70,8 +70,9 @@ func (l Lead) next(off time.Duration) Lead {
 // Landing is where a write left the clock against where it was aimed,
 // measured from the readings after it.
 type Landing struct {
-	At            time.Time     // when it was aimed to land
-	Aimed, Landed time.Duration // the clock's offset there
+	At     time.Time     `json:"at"`     // when it was aimed to land
+	Aimed  time.Duration `json:"aimed"`  // the clock's offset there
+	Landed time.Duration `json:"landed"` // the clock's offset there
 }
 
 // aim plans one write: the clock is to show site time + target at a
@@ -143,12 +144,103 @@ func (s *Syncer) measureLanding(e ClockEstimate) {
 	s.mu.Lock()
 	s.aimed, s.status.Landing = nil, &l
 	s.mu.Unlock()
+	s.keepLast()
 	s.logger().Info("clock: write landed", "aimed_s", a.Aimed.Seconds(), "landed_s", landed.Seconds(),
 		"error_ms", float64(landed-a.Aimed)/float64(time.Millisecond))
 }
 
-// loadLead reads the kept run once.
-func (s *Syncer) loadLead() {
+// LastWrite is the last clock write, kept across restarts: when it
+// was, what it did and where it landed, and the run of corrections
+// the same way (the fallback when the run alone cannot be read).
+type LastWrite struct {
+	At      time.Time `json:"at"`
+	Last    *Event    `json:"last,omitempty"`
+	Landing *Landing  `json:"landing,omitempty"`
+	// Aimed is the write's aim while its landing is not measured yet.
+	Aimed *Landing `json:"aimed,omitempty"`
+	Lead  Lead     `json:"lead"`
+}
+
+// loadClockState reads the kept state once. A failed read is not
+// taken for no state: corrections are held, and the load is retried
+// next tick, until it succeeds.
+func (s *Syncer) loadClockState() bool {
+	if s.clockLoaded {
+		return true
+	}
+	var lw LastWrite
+	if s.LoadLast != nil {
+		var ok bool
+		var err error
+		if lw, ok, err = s.LoadLast(); err != nil {
+			s.mu.Lock()
+			s.status.StoreUnread = true
+			s.mu.Unlock()
+			s.hold("the last clock write could not be read from the store: "+err.Error(), "store", false)
+			return false
+		}
+		if ok {
+			s.restoreLast(lw)
+		}
+	}
+	s.clockLoaded = true
+	s.release()
+	s.loadLead(lw.Lead)
+	return true
+}
+
+// restoreLast brings back the last write, unless its time is in
+// the future (the host clock stepped back): then it is ignored. Of a
+// failed write only the time comes back, for the hourly limit: it may
+// have failed because the app was stopping, and nothing would clear
+// the warning until the next correction.
+func (s *Syncer) restoreLast(lw LastWrite) {
+	if lw.At.After(s.Clock()) {
+		return
+	}
+	s.mu.Lock()
+	s.lastWrite, s.aimed = lw.At, lw.Aimed
+	if lw.Last != nil && lw.Last.Kind != EventFailed {
+		l := *lw.Last
+		s.status.Last = &l
+	}
+	if lw.Landing != nil {
+		l := *lw.Landing
+		s.status.Landing = &l
+	}
+	s.mu.Unlock()
+}
+
+// keepLast records the last write for the next start.
+func (s *Syncer) keepLast() {
+	if s.SaveLast == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.lastWrite.IsZero() {
+		s.mu.Unlock()
+		return
+	}
+	lw := LastWrite{At: s.lastWrite, Aimed: s.aimed, Lead: s.status.Lead}
+	if s.status.Last != nil {
+		l := *s.status.Last
+		lw.Last = &l
+	}
+	if s.status.Landing != nil {
+		l := *s.status.Landing
+		lw.Landing = &l
+	}
+	s.mu.Unlock()
+	err := s.SaveLast(lw)
+	if err != nil && !s.lastUnsaved { // logged once, not every tick
+		s.logger().Warn("clock: the last write was not kept; trying again", "err", err)
+	}
+	s.lastUnsaved = err != nil
+}
+
+// loadLead reads the kept run once, falling back to the run kept
+// with the last write when the run alone cannot be read.
+func (s *Syncer) loadLead(fallback Lead) {
 	if s.leadLoaded {
 		return
 	}
@@ -159,6 +251,12 @@ func (s *Syncer) loadLead() {
 	if l, ok := s.LoadLead(); ok {
 		s.mu.Lock()
 		s.status.Lead = l
+		s.mu.Unlock()
+		return
+	}
+	if fallback.Streak > 0 {
+		s.mu.Lock()
+		s.status.Lead = fallback
 		s.mu.Unlock()
 	}
 }

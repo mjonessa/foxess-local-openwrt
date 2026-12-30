@@ -15,6 +15,9 @@ const (
 	// SectionActiveMode: only the running mode changed — the time moved
 	// into or out of a schedule window (RunActiveMode).
 	SectionActiveMode = "active-mode"
+	// SectionScheduleProfiles: a schedule profile was created, changed or
+	// deleted (GET /schedule/profiles).
+	SectionScheduleProfiles = "schedule-profiles"
 )
 
 // Identity registers (the model string 30000 ×15, the versions
@@ -60,8 +63,20 @@ func sectionOf(a int) string {
 		return SectionMeterCompensation
 	case a >= regModeEnAddr && a < regSlotTableAddr+slotTableRegs:
 		return SectionSchedule
+	case groupParamShown(a):
+		return SectionSchedule
 	case a >= regIdentityFirst && a <= regIdentityLast:
 		return SectionIdentity
 	}
 	return ""
+}
+
+// groupParamShown: a word of a schedule group's parameter block that the
+// schedule shows (its limits and from-PV power).
+func groupParamShown(a int) bool {
+	if a < groupParamBase || a >= groupParamBase+scheduleGroups*groupParamStride {
+		return false
+	}
+	w := (a - groupParamBase) % groupParamStride
+	return w >= gpImportHi && w <= gpExportHi+1 || w == gpPV
 }

@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// wizardBin is the OpenStick wizard's release binary (D-031).
+// wizardBin is the OpenStick wizard's release binary (D-038).
 const wizardBin = "foxess-wizard_linux_arm64"
 
 // fakeDist builds a release directory whose binaries carry version (as
@@ -28,16 +28,16 @@ func fakeDistWith(t *testing.T, version string, over map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
-		"foxess-local_linux_amd64": "\x7fELF…go1.27…v1.11.1…" + version + "…github.com/nicois/foxess-local",
+		appBinary:                  "\x7fELF…go1.27…v1.11.1…" + version + "…github.com/nicois/foxess-local",
 		"foxess-local_linux_arm64": "\x7fELF…" + version + "…",
 		"foxess-local_linux_armv7": "\x7fELF…" + version,
 		wizardBin:                  "\x7fELF…" + version + "…",
-		"installer.sh":             "#!/bin/sh\n",
-		"provision-openstick.sh":   "#!/bin/sh\n",
+		installerScript:            "#!/bin/sh\n",
+		provisionScript:            "#!/bin/sh\n",
 	}
 	maps.Copy(files, over)
 	var sums strings.Builder
-	for _, name := range []string{"foxess-local_linux_amd64", "foxess-local_linux_arm64", "foxess-local_linux_armv7", wizardBin, "installer.sh", "provision-openstick.sh"} {
+	for _, name := range []string{appBinary, "foxess-local_linux_arm64", "foxess-local_linux_armv7", wizardBin, installerScript, provisionScript} {
 		write(t, filepath.Join(dir, name), files[name])
 		h := sha256.Sum256([]byte(files[name]))
 		sums.WriteString(hex.EncodeToString(h[:]) + "  " + name + "\n")
@@ -98,7 +98,7 @@ func TestSignCheck(t *testing.T) {
 	}
 }
 
-// TestSignCheckWizard: the OpenStick wizard (D-031) is a release binary
+// TestSignCheckWizard: the OpenStick wizard (D-038) is a release binary
 // too, so a stale one is refused like a stale foxess-local.
 func TestSignCheckWizard(t *testing.T) {
 	dist := fakeDistWith(t, "v0.4.1-rc.1", map[string]string{wizardBin: "\x7fELF…v0.4.1-rc.0…"})

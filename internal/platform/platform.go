@@ -65,6 +65,7 @@ type Hints struct {
 	StartGateCheck string // the 5-minute rule-loss check
 	Reinstall      string // re-run the installer (keeps the config)
 	InstallWithIP  string // installer with --inverter-ip <address>
+	InstallWithMAC string // installer with --inverter-mac MAC
 	ClockSync      string // how to check the host's time sync
 	// GateStatusPath is where check-gate.sh leaves its result.
 	GateStatusPath string
@@ -82,6 +83,7 @@ var hints = map[Kind]Hints{
 		StartGateCheck: "`sudo systemctl enable --now foxess-gate-check.timer`",
 		Reinstall:      "`sudo bash installer.sh install`",
 		InstallWithIP:  "`sudo ./installer.sh install --inverter-ip <address>`",
+		InstallWithMAC: "`sudo bash installer.sh install --inverter-mac MAC`",
 		ClockSync:      "`timedatectl`",
 		GateStatusPath: "/run/foxess-gate/status",
 	},
@@ -96,6 +98,7 @@ var hints = map[Kind]Hints{
 		StartGateCheck: "`sh installer-openwrt.sh install` (it adds check-gate.sh to root's crontab) and `/etc/init.d/cron restart`",
 		Reinstall:      "`sh installer-openwrt.sh install`",
 		InstallWithIP:  "`sh installer-openwrt.sh install --inverter-ip <address>`",
+		InstallWithMAC: "`sh installer-openwrt.sh install --inverter-mac MAC`",
 		ClockSync:      "`/etc/init.d/sysntpd status` and `logread -e ntpd`",
 		GateStatusPath: "/var/run/foxess-gate/status",
 	},

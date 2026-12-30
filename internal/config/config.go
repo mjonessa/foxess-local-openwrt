@@ -202,6 +202,9 @@ type Retention struct {
 	// are kept, measured from close; 0 = off (development /
 	// trace-contribution opt-in, never a default).
 	ChunkBytesHours int `toml:"chunk_bytes_hours"`
+	// AuditDays: days audit_events are kept (0 = keep forever,
+	// DefaultAuditDays when unset, set by Load; a pointer tells unset from 0).
+	AuditDays *int `toml:"audit_days"`
 	// MinFreeMB is the disk guard's critical free-space level (MB,
 	// default DefaultMinFreeMB; capped at 10 % of the filesystem): below
 	// it, the oldest raw data is discarded hourly, and an upgrade will
@@ -211,6 +214,9 @@ type Retention struct {
 	// DefaultCaptureMaxMB): recording stops there.
 	CaptureMaxMB int `toml:"capture_max_mb"`
 }
+
+// DefaultAuditDays is how long audit events are kept by default.
+const DefaultAuditDays = 365
 
 // DefaultMinFreeMB is the default critical free-space level.
 const DefaultMinFreeMB = 200
@@ -595,6 +601,13 @@ func (c *Config) validate() error {
 	}
 	if c.Retention.BucketDays <= 0 {
 		c.Retention.BucketDays = 365
+	}
+	if c.Retention.AuditDays != nil && *c.Retention.AuditDays < 0 {
+		return fmt.Errorf("retention.audit_days must be >= 0 (0 = keep forever)")
+	}
+	if c.Retention.AuditDays == nil {
+		d := DefaultAuditDays
+		c.Retention.AuditDays = &d
 	}
 	if c.Retention.MinFreeMB < 0 {
 		return fmt.Errorf("retention.min_free_mb must be >= 0 (0 = the default %d)", DefaultMinFreeMB)

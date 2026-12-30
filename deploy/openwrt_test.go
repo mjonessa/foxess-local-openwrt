@@ -83,6 +83,28 @@ func TestOpenWrtPaths(t *testing.T) {
 		!strings.Contains(nft, "ip saddr @INVERTER_IP@ udp sport 68 udp dport 67") {
 		t.Error("gate.nft must accept the inverter's DHCP to this machine (by MAC for discovers, by IP for renewals)")
 	}
+	if !strings.Contains(app, "respawn 3600 5 0") {
+		t.Error("procd must never stop respawning: the upgrade guard counts failed starts")
+	}
+}
+
+// TestOpenWrtInstallerFollowsUpstream: what installer.sh does on a new
+// install and on a re-run, installer-openwrt.sh does too.
+func TestOpenWrtInstallerFollowsUpstream(t *testing.T) {
+	b, err := os.ReadFile("openwrt/installer-openwrt.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := string(b)
+	// a re-run rewrites gate.env: the owner's opt-ins must survive it
+	for _, k := range []string{"ALLOW_NTP", "ALLOW_DNS"} {
+		if !strings.Contains(inst, `echo "`+k+`=$`+k+`"`) {
+			t.Errorf("the installer drops %s from gate.env on a re-run", k)
+		}
+	}
+	if !strings.Contains(inst, `print "public_read_only = false"`) {
+		t.Error("a new install must need a token to read, as with installer.sh")
+	}
 	// without the stamp the app warns forever that the gate files are old
 	if !strings.Contains(inst, `put "$DEPLOY/gate-revision" "$LIB/gate-revision" 0644`) {
 		t.Error("the installer does not stamp the gate revision")
@@ -90,8 +112,5 @@ func TestOpenWrtPaths(t *testing.T) {
 	// a restart's stop leaves the inverter unfiltered for a moment
 	if strings.Contains(inst, "/etc/init.d/foxess-gate restart") {
 		t.Error("the installer must start (atomically re-apply) the gate, never restart it")
-	}
-	if !strings.Contains(app, "respawn 3600 5 0") {
-		t.Error("procd must never stop respawning: the upgrade guard counts failed starts")
 	}
 }

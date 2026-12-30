@@ -1,3 +1,4 @@
+// @ts-check
 // UI translations (owner, 2026-11-18). The web UI only: the API, logs and
 // notifications stay English.
 //
@@ -85,7 +86,7 @@ function translateDOM() {
 lang = detect();
 document.documentElement.lang = lang;
 // the header switcher shows the active language
-const langSelect = document.getElementById("lang-select");
+const langSelect = /** @type {HTMLInputElement | null} */ (document.getElementById("lang-select"));
 if (langSelect) langSelect.value = lang;
 if (lang !== "en") {
   try {

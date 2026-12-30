@@ -10,9 +10,9 @@ import (
 )
 
 // TestGwObsReadsPublishNothing: reads change no configuration — an
-// acked read (poll or installer probe) publishes no config event, and a
+// acked read (poll or register probe) publishes no config event, and a
 // failed poll raises no system alert (the poller retries next tick; an
-// outage must not storm the event feed). A failed installer probe still
+// outage must not storm the event feed). A failed register probe still
 // alerts.
 func TestGwObsReadsPublishNothing(t *testing.T) {
 	h := &handle{bus: api.NewBus()}
@@ -38,6 +38,12 @@ func TestGwObsReadsPublishNothing(t *testing.T) {
 	h.gwObs(gateway.Result{ID: "r2", Kind: gateway.KindRead, Origin: "api", Status: gateway.StatusFailed, Detail: "modbus exception 2"})
 	if n := busLen(h.bus); n != 1 {
 		t.Fatalf("a failed probe published %d events, want 1 alert", n)
+	}
+	// nor does a schedule write refused because the schedule had changed
+	// (D-039): its sender is told, and nothing is wrong
+	h.gwObs(gateway.Result{ID: "s1", Kind: gateway.KindSchedule, Status: gateway.StatusFailed, Conflict: true, Detail: "changed"})
+	if n := busLen(h.bus); n != 0 {
+		t.Fatalf("a refused stale write published %d events, want 0", n)
 	}
 }
 

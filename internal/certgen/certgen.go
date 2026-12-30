@@ -40,6 +40,15 @@ func IsValidAnchor(k AnchorKind) bool {
 	return false
 }
 
+// PEMCertificate is the PEM block type of an X.509 certificate.
+const PEMCertificate = "CERTIFICATE"
+
+// DefaultLeafIP is the bootstrap leaf's iPAddress SAN (certgen requires
+// one). Only the CA half of the bootstrap output is used at runtime —
+// prox mints the inverter-facing leaf per connection — so this is the
+// cloud's primary endpoint for completeness, not a configured identity.
+var DefaultLeafIP = netip.MustParseAddr("8.209.116.72")
+
 // DefaultValidity is 5 years (spec §5: embedded clients dislike short certs).
 const DefaultValidity = 5 * 365 * 24 * time.Hour
 

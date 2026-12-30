@@ -78,6 +78,8 @@ verdict="$(jq -r '
 		"operational: \(.failureReason // .skipReason // .status // "unknown")"
 	elif (.result.findings | type) != "array" then
 		"operational: a COMPLETED review with no findings list"
+	elif (.result.body // "" | test("does not establish whether|No review verdict was reached")) then
+		"operational: the review reached no verdict"
 	else
 		"\(.result.findings | length)"
 	end' "$json" 2>/dev/null)" ||

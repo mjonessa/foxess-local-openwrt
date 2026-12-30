@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"runtime"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ const (
 	jsonFieldCount = "count"
 )
 
-// TestPostRegistersRead: the installer probe reads a register block
+// TestPostRegistersRead: the register probe reads a register block
 // through the gateway (fn04 here) and returns the device's values in
 // address order — the live-value decode's instrument.
 func TestPostRegistersRead(t *testing.T) {
@@ -49,12 +50,22 @@ func TestPostRegistersRead(t *testing.T) {
 	}
 }
 
-// TestPostRegistersReadInstallerOnly: the probe reaches arbitrary
-// registers on the live device — installer role only.
-func TestPostRegistersReadInstallerOnly(t *testing.T) {
+// TestPostRegistersReadRoles: an expert token reads any register; a
+// standard one is refused, and so is a request without a token even
+// with every page public. A refused read never reaches the inverter.
+func TestPostRegistersReadRoles(t *testing.T) {
 	h := newHarness(t)
-	rr := h.do(t, httpPost, "/api/v1/registers/read", RoleExpert, map[string]int{"fn": 3, jsonFieldAddr: 31000, jsonFieldCount: 1})
-	checkProblem(t, rr, http.StatusForbidden, "insufficient_role")
+	h.srv.info.PublicReadOnly = true
+	h.srv.info.PublicAllPages = true
+	body := map[string]int{"fn": 3, jsonFieldAddr: 31000, jsonFieldCount: 1}
+	checkProblem(t, h.do(t, httpPost, "/api/v1/registers/read", "", body), http.StatusUnauthorized, "unauthorized")
+	checkProblem(t, h.do(t, httpPost, "/api/v1/registers/read", RoleStandard, body), http.StatusForbidden, "insufficient_role")
+	if n := len(h.inv.injected()); n != 0 {
+		t.Fatalf("refused reads injected %d frames", n)
+	}
+	if rr := h.do(t, httpPost, "/api/v1/registers/read", RoleExpert, body); rr.Code != http.StatusOK {
+		t.Fatalf("expert: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
 }
 
 // TestPostRegistersReadInvalid: the gateway's read validation surfaces
@@ -89,15 +100,41 @@ func TestCommandBehindPollSucceeds(t *testing.T) {
 		rr := h.do(t, httpPut, "/api/v1/work-mode", RoleStandard, map[string]string{jsonFieldWorkMode: workModeFeedIn})
 		code <- rr.Code
 	}()
-	// wait until the work-mode command is queued behind the poll
+	// Wait until the work-mode command is queued behind the poll:
+	// yield to the submitting goroutine instead of sleeping.
 	deadline := time.Now().Add(5 * time.Second)
 	for len(h.gw.Pending()) < 2 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+		runtime.Gosched()
 	}
 	if err := h.gw.Ack(pollID, frame.Frame{Device: invLead, Fn: 0x10, Payload: []byte{0x01, 0x03, 0x02, 0x00, 0x01}}); err != nil {
 		t.Fatal(err)
 	}
 	if c := <-code; c != http.StatusOK {
 		t.Fatalf("PUT /work-mode behind a poll: got %d, want 200", c)
+	}
+}
+
+// TestReadRegistersNotStored: a register probe answers its caller and
+// changes nothing else. Input registers (fn 4) share their numbers with
+// the settings' holding registers, but not their meaning.
+func TestReadRegistersNotStored(t *testing.T) {
+	h := liveHarness(t)
+	h.st.RecordRegisters(testBase, regWorkModeAddr, []uint16{0})
+	before := h.do(t, httpGet, "/api/v1/state", RoleReadOnly, nil).Body.String()
+	sub := h.bus.Subscribe()
+	defer sub.Close()
+	h.inv.setReg(regWorkModeAddr, 1)
+	h.inv.setReg(regSlotTableAddr+10, 0)
+	for addr, count := range map[int]int{regWorkModeAddr: 1, regSlotTableAddr: slotTableRegs} {
+		rr := h.do(t, httpPost, "/api/v1/registers/read", RoleInstaller, map[string]int{"fn": 4, jsonFieldAddr: addr, jsonFieldCount: count})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("read %d: %d %s", addr, rr.Code, rr.Body.String())
+		}
+	}
+	if after := h.do(t, httpGet, "/api/v1/state", RoleReadOnly, nil).Body.String(); after != before {
+		t.Errorf("/state changed:\n%s\nwas\n%s", after, before)
+	}
+	if n := len(sub.Events()); n != 0 {
+		t.Errorf("%d events, want none", n)
 	}
 }

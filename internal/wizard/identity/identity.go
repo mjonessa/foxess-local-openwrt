@@ -1,5 +1,5 @@
 // Package identity is an OpenStick appliance's own name and password
-// (design D-031): the hotspot SSID, its WPA2 password (also the wizard's
+// (design D-038): the hotspot SSID, its WPA2 password (also the wizard's
 // sign-in password), and the .local host name. Preparation generates
 // them once and prints them on the stick's label; they never change
 // afterwards.

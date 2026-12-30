@@ -64,6 +64,12 @@ Every domain is written red-first; the time-driven suites run under `synctest` v
 - **Smoke + UI** — C-002 (positive proof), C-003, D-014: `cmd/foxess-local::TestStage1bSmoke` (the end-to-end `synctest` run: scripted inverter ↔ frame service ↔ scripted cloud — forwarding in `full` incl. the byte-exact firmware chunk, a work-mode command with read-back, audit rows), token-mint tests, UI mount tests; `internal/web::TestIndex` + the static-asset set.
 - **CA bootstrap** — D-019: `cmd/foxess-local::TestCaMaterialBootstrapsT2Anchor` (no certgen output → the first `caMaterial` call self-mints the T2 anchor from the embedded G3C public cert: manifest `small-key` k=4, chain = leaf + G3C intermediate, the configured iPAddress SAN, and the second call reuses the cached mint byte-identical; a crash between the two material writes self-heals — `TestCaMaterialHealsPartialT2Material`, a missing issuer-key triggers the rebuild); `internal/emudhra::TestG3CCert`.
 
+## Fuzzing and checked-in corpus slice
+
+Fuzz targets (seeds in the same files, run nightly by `.github/workflows/nightly.yml` for 60 s each): `internal/frame` — `FuzzSplit` (bounds, frame placement in the input, CRC, chunking), `FuzzDecode`, `FuzzParseModbus`, `FuzzParseTele`, `FuzzParseWrapper`, `FuzzParseSnap61`, `FuzzParseFwTask`; `internal/framesvc` — `FuzzReasm` (chunking invariance), `FuzzReasmUpstream` (every input byte forwarded, held or removed exactly once), `FuzzRoute`; `internal/gateway` — `FuzzAckEchoLocked` (short payloads, exceptions). A panic in `framesvc.OnData` or the poller loop closes the connection, writes one audit row and logs the stack, and re-panics under `testing.Testing()`.
+
+`tools/corpusslice` cuts a pseudonymised slice (well under 1 MB, no `other` frames) from local prox captures into `internal/frame/testdata/slice/`; `TestCheckedInSliceParity` and `TestTestdataSerials` run everywhere on it. The full local-corpus tests (`TestCorpusParity`, mon150) still need `/var/lib/prox/conns`.
+
 ## Unmapped tests
 
 None (plan-1 + plan-2 tests trace to a C-NNN or D-NNN; the coverage script reconciles the matrices).

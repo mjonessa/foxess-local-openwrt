@@ -164,7 +164,7 @@ func TestWatchGateStatus(t *testing.T) {
 	})
 }
 
-// TestNoInverter (D-031): gate.env with an empty INVERTER_IP is an
+// TestNoInverter (D-038): gate.env with an empty INVERTER_IP is an
 // install without an inverter (--no-inverter); a missing file (a
 // container, --app-only) or an address is not.
 func TestNoInverter(t *testing.T) {

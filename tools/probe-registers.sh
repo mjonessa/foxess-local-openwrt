@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # probe-registers.sh — read the candidate KH live-value / version register
 # blocks through the running foxess-local (POST /api/v1/registers/read,
-# installer token) and save the raw answers for decoding (profile §8).
+# expert token) and save the raw answers for decoding (profile §8).
 #
 # Reads only — nothing is written to the inverter. Each block is one
 # gateway command (one in flight at a time); an unsupported block answers
@@ -11,7 +11,7 @@
 # Env:    FOXESS_URL (default http://127.0.0.1:18080)
 set -euo pipefail
 
-: "${FOXESS_TOKEN:?set FOXESS_TOKEN to an installer token}"
+: "${FOXESS_TOKEN:?set FOXESS_TOKEN to an expert token}"
 url="${FOXESS_URL:-http://127.0.0.1:18080}"
 out="${1:-probe-$(date +%Y%m%dT%H%M%S).txt}"
 

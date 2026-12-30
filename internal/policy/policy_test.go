@@ -62,12 +62,18 @@ var knownCloudKinds = []frame.Kind{frame.KindBootstrapResp, frame.KindMbread, fr
 // cloud is known to send — session control, reads, writes (config and
 // schedule pushes included) and the serial query.
 func TestFullPassesKnownKinds(t *testing.T) {
+	query := mkFrame(serialQuery())
+	query.Device[0] = serialQueryDev
+	frames := map[frame.Kind]frame.Frame{
+		frame.KindBootstrapResp: mkFrame(nil),
+		frame.KindMbread:        mkFrame(mbPDU(0x03, 48010, 80)),
+		frame.KindMbWrite:       mkFrame(mbPDU(0x10, 41021, 1, 99, 0)),
+		frame.KindSerialQuery:   query,
+	}
 	for _, k := range knownCloudKinds {
-		for _, f := range []frame.Frame{mkFrame(nil), mkFrame(mbPDU(0x10, 41021, 1, 99, 0))} {
-			v := Decide(Posture{Mode: ModeFull}, f, k)
-			require.Equal(t, ActionPass, v.Action, "kind=%s", k)
-			require.Equal(t, "mode:full", v.Reason, "kind=%s", k)
-		}
+		v := Decide(Posture{Mode: ModeFull}, frames[k], k)
+		require.Equal(t, ActionPass, v.Action, "kind=%s", k)
+		require.Equal(t, "mode:full", v.Reason, "kind=%s", k)
 	}
 }
 

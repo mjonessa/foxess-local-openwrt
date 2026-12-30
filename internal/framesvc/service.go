@@ -20,8 +20,10 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/nicois/prox/pkg/capture"
@@ -191,6 +193,11 @@ type Service struct {
 	// made outside the bubble would never count as durably blocked).
 	tasks    sync.WaitGroup
 	quiesced bool
+
+	// admit refuses a connection with a reason (WithAdmission); refused
+	// spaces the audit rows of the refusals.
+	admit   func(*hooks.Conn) string
+	refused refusals
 }
 
 // goTask runs f on a tracked goroutine (Quiesce waits for it); after
@@ -234,6 +241,12 @@ func WithCapture(f func(connID string, s2c bool, data []byte)) Option {
 // zone (the API's clock estimate and the syncer share tr).
 func WithClockTracker(tr *siteclock.Tracker, zone func() *time.Location) Option {
 	return func(s *Service) { s.clockTrack, s.clockZone = tr, zone }
+}
+
+// WithAdmission asks f about every new connection first: a non-empty
+// reason refuses it, before it can become a session.
+func WithAdmission(f func(*hooks.Conn) string) Option {
+	return func(s *Service) { s.admit = f }
 }
 
 // WithServePolicy overrides the serve policy (default MirrorServe).
@@ -324,6 +337,12 @@ func (s *Service) Filter() hooks.Match {
 // has dialed (a SetFlow before Ready would reject queued commands).
 func (s *Service) OnOpen(c *hooks.Conn, hc *hooks.HookConn) hooks.Result {
 	now := s.clock()
+	if s.admit != nil {
+		if reason := s.admit(c); reason != "" {
+			s.noteRefused(c, reason, now)
+			return hooks.Result{Close: true, Reason: reason}
+		}
+	}
 	s.st.RecordAudit(now, "flow-open", fmt.Sprintf("%s %s", c.ID, c.Dst))
 	mode, leg, reason, err := s.serve.Decide(c)
 	if err != nil {
@@ -413,6 +432,14 @@ func (s *Service) flowFrame(connID string, now time.Time) {
 	}
 }
 
+// ActiveConn returns the active session's connection ID ("" when the
+// inverter is not connected).
+func (s *Service) ActiveConn() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active
+}
+
 // dropFlow forgets a closed flow. When it was the active one, the
 // newest inverter session still open becomes active (DEF-011: a stray
 // connection must not leave the poller without its session).
@@ -473,7 +500,12 @@ func (s *Service) chooseActive(connID string) {
 // will not relay the real cloud's responses (profile §3). s2c:
 // reassemble, one Decide per frame, rebuild the chunk
 // from exactly the passed frames.
-func (s *Service) OnData(c *hooks.Conn, dir hooks.Dir, data []byte) hooks.Result {
+func (s *Service) OnData(c *hooks.Conn, dir hooks.Dir, data []byte) (res hooks.Result) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.handleOnDataPanic(c, dir, r, &res)
+		}
+	}()
 	fl := s.flow(c.ID)
 	if fl == nil {
 		return hooks.Result{}
@@ -488,6 +520,72 @@ func (s *Service) OnData(c *hooks.Conn, dir hooks.Dir, data []byte) hooks.Result
 		return s.onDataS2C(c.ID, fl, data)
 	}
 	return s.onDataC2S(c.ID, fl, data)
+}
+
+// repanic makes a recovered panic fail the test that caused it.
+var repanic = testing.Testing()
+
+// lockWait is how long a recovered panic waits for the session's locks.
+const lockWait = time.Second
+
+// locksFree reports whether the locks can still be taken. A panic under
+// one that is not released by a defer leaves it held for good: the
+// session would hang, and only a restart helps.
+func locksFree(mus ...*sync.Mutex) bool {
+	deadline := time.Now().Add(lockWait)
+	for _, mu := range mus {
+		for !mu.TryLock() {
+			if time.Now().After(deadline) {
+				return false
+			}
+			time.Sleep(time.Millisecond)
+		}
+		mu.Unlock()
+	}
+	return true
+}
+
+// handleOnDataPanic ends the session whose frame caused a panic: one
+// audit row, the stack in the log, and a Close verdict, so the chunk is
+// not delivered. It panics again when a lock was left held.
+func (s *Service) handleOnDataPanic(c *hooks.Conn, dir hooks.Dir, r any, res *hooks.Result) {
+	if repanic || !locksFree(&s.mu) {
+		panic(r)
+	}
+	if fl := s.flow(c.ID); fl != nil {
+		if !locksFree(&fl.mu) {
+			panic(r)
+		}
+		reason := "panic in OnData"
+		fl.closeReason.CompareAndSwap(nil, &reason)
+	}
+	if s.st != nil && s.clock != nil {
+		s.st.RecordAudit(s.clock(), "panic", fmt.Sprintf("OnData %s dir=%v: %v", c.ID, dir, r))
+	}
+	slog.Warn("panic in OnData", "conn", c.ID, "dir", dir, "panic", r, "stack", string(debug.Stack()))
+	*res = hooks.Result{Close: true, Reason: "panic"}
+}
+
+// usable reports whether every session's locks can still be taken.
+func (s *Service) usable() bool {
+	if !locksFree(&s.mu) {
+		return false
+	}
+	s.mu.Lock()
+	mus := make([]*sync.Mutex, 0, len(s.flows))
+	for _, fl := range s.flows {
+		mus = append(mus, &fl.mu)
+	}
+	s.mu.Unlock()
+	return locksFree(mus...)
+}
+
+// closeFlow marks one flow to end at its next chunk.
+func (s *Service) closeFlow(connID, reason string) {
+	if fl := s.flow(connID); fl != nil {
+		r := reason
+		fl.closeReason.CompareAndSwap(nil, &r)
+	}
 }
 
 // Reconnect ends every open session at its next chunk (the inverter
@@ -512,21 +610,22 @@ func (s *Service) Reconnect(reason string) {
 // reassembly residue, closes any ServeLocal leg, and unregisters the
 // flow from the gateway.
 func (s *Service) OnClose(c *hooks.Conn, reason string) {
+	fl := s.flow(c.ID)
+	if fl == nil {
+		return // refused at open: never a session
+	}
 	s.st.RecordAudit(s.clock(), "flow-close", c.ID+": "+reason)
 	s.observe(Event{Kind: EventSessionDown, ConnID: c.ID, Reason: reason})
-	fl := s.flow(c.ID)
 	s.dropFlow(c.ID)
-	if fl != nil {
-		fl.mu.Lock()
-		resC2S, offC2S := fl.c2s.Residue()
-		resS2C, offS2C := fl.s2c.Residue()
-		s.recordResidue(c.ID, fl, capture.DirC2S, offC2S, resC2S)
-		s.recordResidue(c.ID, fl, capture.DirS2C, offS2C, resS2C)
-		leg := fl.leg
-		fl.mu.Unlock()
-		if leg != nil {
-			_ = leg.Drain().Close()
-		}
+	fl.mu.Lock()
+	resC2S, offC2S := fl.c2s.Residue()
+	resS2C, offS2C := fl.s2c.Residue()
+	s.recordResidue(c.ID, fl, capture.DirC2S, offC2S, resC2S)
+	s.recordResidue(c.ID, fl, capture.DirS2C, offS2C, resS2C)
+	leg := fl.leg
+	fl.mu.Unlock()
+	if leg != nil {
+		_ = leg.Drain().Close()
 	}
 }
 
@@ -747,7 +846,7 @@ func (s *Service) ackInFlight(connID string, frames []frame.Frame, askers []aske
 		if askers[i] != askerLocal {
 			continue
 		}
-		cmdID := s.inflightCmdID()
+		cmdID := s.gw.InFlight()
 		if cmdID == "" {
 			s.st.RecordAudit(s.clock(), "ack-error", connID+": echo with no in-flight command")
 			return
@@ -757,16 +856,6 @@ func (s *Service) ackInFlight(connID string, frames []frame.Frame, askers []aske
 			break
 		}
 	}
-}
-
-// inflightCmdID returns the gateway's first in-flight command ID ("").
-func (s *Service) inflightCmdID() string {
-	for _, p := range s.gw.Pending() {
-		if p.Status == gateway.StatusInFlight {
-			return p.ID
-		}
-	}
-	return ""
 }
 
 // maybeEmitTrio schedules the locally generated bootstrap trio for a
@@ -929,8 +1018,7 @@ func (s *Service) onDataS2C(connID string, fl *flow, data []byte) hooks.Result {
 	for i := range frames {
 		f := frames[i]
 		kind, _ := frame.Decode(f)
-		s.observeSession(fl, f, kind)
-		v := policy.Decide(posture, f, kind)
+		v := s.judge(fl, posture, f, kind)
 		// The decision vocabulary matches the capture chunk decisions
 		// (forwarded / dropped); the reason is the verdict's verbatim
 		// audit string.
@@ -965,6 +1053,18 @@ func (s *Service) onDataS2C(connID string, fl *flow, data []byte) hooks.Result {
 		return hooks.Result{Data: []byte{}, Reason: dropReason}
 	}
 	return hooks.Result{Data: out}
+}
+
+// judge decides one s2c frame and learns the session identity from it:
+// only from a frame policy let through (and the bootstrap response, a
+// fixed payload that carries the session's device field), so a denied
+// frame never shapes this app's own writes.
+func (s *Service) judge(fl *flow, posture policy.Posture, f frame.Frame, kind frame.Kind) policy.Verdict {
+	v := policy.Decide(posture, f, kind)
+	if v.Action == policy.ActionPass || kind == frame.KindBootstrapResp {
+		s.observeSession(fl, f, kind)
+	}
+	return v
 }
 
 // auditCloudDrop is the audit kind of a dropped (or held) s2c frame.

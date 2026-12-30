@@ -1,4 +1,4 @@
-// Package led drives the OpenStick's three on/off LEDs (design D-031,
+// Package led drives the OpenStick's three on/off LEDs (design D-038,
 // "The light"): red:power, green:wlan, blue:wan under /sys/class/leds.
 // Blinking uses the kernel's timer trigger, so a pattern keeps running
 // if the wizard stalls.

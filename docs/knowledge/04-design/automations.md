@@ -84,11 +84,193 @@ power. foxess-local places and clears the window:
   parameter blocks would no longer match their windows;
 - an inverter window longer than the lease, ended early by foxess-local:
   if foxess-local stops, the inverter would run on to the long end.
-**Traces**: `internal/api::TestPlanOverride`, `TestScheduleOverrideStart`,
+**Traces**: `internal/schedule::TestPlanOverride`, `TestScheduleOverrideStart`,
 `TestScheduleOverrideRenew`, `TestScheduleOverrideDelete`,
 `TestScheduleOverrideExpiry`, `TestScheduleOverrideOwnerChanged`,
 `TestScheduleOverrideRefusals`, `TestRunOverridesExpiry` (synctest);
 `cmd/foxess-local::TestScheduleOverrideNotices`.
+
+### D-039: A schedule write can name the table it was made from
+**Context** (owner, 2026-12-30): `PUT /schedule` replaces the whole
+8-group table, and its clients read, edit and write back: the web UI,
+Home Assistant, an MCP assistant, scripts. Two of them at once, or one
+and the FoxESS app, and the last write undid the other's change without
+a word. The worst case needed only one client: a Schedule page loaded
+while an override ran (D-029) still had its window, and saving it after
+the override ended put a force discharge back that runs every day. The
+override itself did the same, from the other side: it writes the whole
+table as last polled, up to 5 minutes old.
+**Decision**:
+- **A revision of the content.** The schedule in `GET /state`, the
+  `config` events and the write's answer carries `revision`: a hash of
+  the registers a client sees (48000 r0; each group's row but the
+  reserved word and the undocumented +9; its import / export limit and
+  from-PV word). It survives a restart, and a table changed back is the
+  same table again. A group's parameter block is covered where it is
+  known (the inverter may refuse groups 6–8's), and the revision says
+  which. There is none until the table has been read whole.
+- **In the body, not `If-Match`.** `/state` is not the schedule's own
+  resource, and an MCP tool sends no headers: a client that sends back
+  what it read is protected without doing anything for it.
+- **The gateway compares** (C-003), with its own read just before the
+  write (`Command.Expect`), not the API with the last poll: a change at
+  the inverter's panel is seen too. Another table: `409
+  schedule_changed`, nothing written, nothing on the write budget, no
+  alert. The registers just read go to the store, so the client's next
+  `GET /state` has the change. A parameter block the inverter no longer
+  serves is a conflict too, and is forgotten: the next revision leaves it
+  out, where a failure would keep an override from ever ending. A write whose values the inverter already
+  holds succeeds whatever the revision: a retry after a lost answer
+  undoes nothing.
+- **Optional.** Without a `revision` the write replaces whatever is
+  there, as before: existing clients keep working. One that is not a
+  revision is refused, never ignored.
+- **Never queued.** With no inverter session a write with a revision is
+  `503 inverter_offline`, and one waiting behind a poll read fails with
+  its session: on the next one it could conflict with nobody there to be
+  told. (Without a revision it is queued, as before.)
+- **Sent back as read.** `PUT /schedule` takes the schedule exactly as
+  `GET /state` shows it: `default` is ignored, and a window without a
+  from-PV flag of its own may repeat the held one.
+- **The override** always writes over the table it was planned on. After
+  a conflict it is planned once more, on the table just read; a second
+  one is the caller's `409`. An end that finds its group taken by
+  someone else leaves it.
+- **The web UI** sends the revision its form was filled from. A refused
+  save keeps the edits on the page; Reset shows the current schedule.
+- **Left**: a cloud write relayed in `full` mode between the gateway's
+  read and its write (under a second or two) is not seen; the inverter
+  has no compare-and-write.
+**Rejected**:
+- requiring it: it breaks every existing client for a race most never
+  meet;
+- merging the two edits: windows may not cross and their order decides
+  which one runs, so a merge can mean what neither client asked for;
+- the same for work mode, meter compensation, limits, forward mode and
+  `PUT /settings`: each write sets only the values it names, and the
+  last one is what its sender wants, whatever was there.
+**Traces**: `internal/gateway::TestScheduleRevision`,
+`TestScheduleExpectHolds`, `TestScheduleExpectStale`,
+`TestScheduleExpectAlreadyHeld`, `TestScheduleExpectStaleMode`,
+`TestScheduleExpectNeverQueues`, `TestScheduleExpectStaleFlushes`,
+`TestScheduleExpectUnreadableBlock`,
+`TestScheduleExpectUnreadableUnchanged`, `TestScheduleExpectBusy`,
+`TestExpectValidated`;
+`internal/store::TestForgetRegisters`, `TestRecordRegistersAsOf`;
+`internal/api::TestScheduleRevisionTwoClients`,
+`TestScheduleRevisionChains`, `TestScheduleRevisionSeesTheInverter`,
+`TestScheduleWithoutRevision`, `TestScheduleSaveAfterOverrideEnds`,
+`TestOverrideKeepsConcurrentChange`, `TestOverrideEndLeavesATakenGroup`,
+`TestOverrideEndsWithoutAnUnreadableBlock`, `TestUnreadableBlockIsAnnounced`,
+`TestOverrideRefusedAfterConflict`, `TestScheduleVerbatimRoundTrip`,
+`TestScheduleRevisionNotQueued`, `TestConflictKeepsNewerRegisters`,
+`TestSectionsOf`; `cmd/foxess-local::TestGwObsReadsPublishNothing`.
+
+### D-041: Schedule profiles — a named schedule, applied by name
+**Context** (owner, 2026-12-30): switching between a cautious schedule and
+a bolder one (a holiday, say) means remembering every window's details. An
+automation can already send a whole table, but then the windows live in its
+code: nobody can try them in the web UI first, or adjust them without
+editing the automation. Users who manage their windows from Home Assistant
+do not need this, and nothing changes for them.
+**Decision**:
+- **A profile is a named copy of the 8 groups**, each in its own slot (the
+  order decides which window runs), with an optional description: the
+  owner's notes, up to 500 characters, shown in the list and never written
+  to the inverter. It is kept in the store (`settings` key
+  `schedule_profiles`), so a backup has it. It holds the schedule only, not
+  the base work mode, which runs wherever no window does.
+- **The id is fixed when the profile is created** (made from its name), and
+  a rename changes only the name: automations use the id. Names are unique,
+  whatever their case. At most 20 profiles are kept.
+- **Every window in use says everything.** An absent field of `PUT
+  /schedule` keeps what the inverter holds; in a profile it would let the
+  last profile's setting into the next one. So a save is refused unless
+  each enabled group has its import and export limit and, for a force
+  window, its after-cutoff action and from-PV flag. In the web UI a cleared
+  export limit is none (100000), as today; an empty import limit has to be
+  filled in. Limits are kept as the number, 99999 and 100000 included.
+  Three exceptions:
+  - a from-PV flag on a window that is not a force window is dropped, as
+    `GET /state` shows one there but no write can set it;
+  - groups 6–8, whose parameter blocks an inverter may refuse: a limit or
+    flag that cannot be read is left out, and applying leaves it alone;
+  - a group that is off is stored as an unused one, and applying leaves its
+    parameter block alone. No window uses it.
+- **`vpp-discharge` is refused**: foxess-local keeps that mode where the
+  inverter holds it and never creates it.
+- **Otherwise a profile is checked as `PUT /schedule` is**, when it is saved
+  and again when it is applied: the inverter may have changed in between.
+- **Defining one never writes to the inverter.** Updating the profile that
+  is running changes nothing until it is applied again.
+- **An override is left out.** A profile made from the current schedule has
+  the override's group (D-029) as off. The API does it for the window of the
+  running override, so a client may send back what `GET /state` shows. The
+  web UI also marks that group when it fills the form, so it is left out
+  even if the override has ended since.
+- **Applying replaces the whole table** and turns the scheduler on, as one
+  `schedule` write through the gateway (C-003): the same write checks
+  (C-008), budget and audit, which names the profile. A profile the inverter
+  already holds is not written and costs no budget, so asking again is safe.
+- **Refused while an override runs**: `409 override_active` with the time it
+  ends (`until`), whoever holds it. The caller tries again after that, or
+  ends the override first.
+- **Never queued.** Applying always names the revision of the table it
+  replaces (D-039), since a schedule write without one is queued when the
+  session is lost. No revision (the table has not been read whole, as after
+  a restart) is `503 schedule_unknown`; no session is `503
+  inverter_offline`. When the table has changed it is read and tried once
+  more, then `409 schedule_changed`. In all of these nothing is written.
+- **A write that stops part-way** is reported as any schedule write's
+  (`applied: partial`, or `unknown` without a read-back). Applying again
+  completes it.
+- **What runs is worked out, never stored.** `GET /state` has
+  `schedule_profile` (id and name): the profile whose windows the inverter
+  holds, the override's group left out. It is `null` when none matches, the
+  scheduler is off or the table is not known. The cloud, the panel and other
+  clients all change the table, so a stored "active" flag would lie.
+
+| Request | Role | |
+|---|---|---|
+| `GET /schedule/profiles` | as `GET /state` | every profile, whole |
+| `POST /schedule/profiles` | standard | create; answers with the id |
+| `PUT /schedule/profiles/{id}` | standard | replace its name and windows |
+| `DELETE /schedule/profiles/{id}` | standard | the inverter keeps its schedule |
+| `POST /schedule/profiles/{id}/apply` | standard | write it to the inverter |
+
+**Web UI** (the Schedule page):
+- *Save as profile* stores the form as it is, saved to the inverter or not.
+- *Edit* opens a page of its own for that profile: name, description and
+  the windows, and nothing that is not the profile's — no scheduler
+  switch, and no *Save schedule* that would write the inverter. *Save
+  profile* stores it; *Save and apply* previews what would change and,
+  confirmed, stores and applies. *Cancel* leaves it as it was. Leaving
+  the page ends the edit. A profile saved by the earlier version has no
+  description.
+- *Apply* lists what would change and asks first. It is off while the form
+  has unsaved changes.
+- *Delete*; a rename is an edit of the name. The id is shown, for
+  automations.
+
+**Home Assistant**: a `rest_command`. `docs/home-assistant.md` gets the
+recipe with the feature: retry until the answer is `200`, and a `timeout`
+above the 30 s a write may take (Home Assistant's default is 10 s).
+**Priority served**: P-004.
+**Trades against**: P-005.
+**Rejected**:
+- ending a running override to apply a profile: a holiday toggle would cut
+  a price-spike discharge short;
+- queueing an apply, or holding it until the override ends: it would land
+  after its caller gave up (as D-029);
+- profiles that hold only some windows or fields: windows may not cross and
+  their order decides which runs, so what a merge does depends on what was
+  there before.
+**Left out of the first version**: switching at a time or date; MCP tools;
+a profile selector in foxess-control.
+**Traces**: `internal/api::TestProfileSwitch`, `TestProfileTurnsTheSchedulerOn`,
+`TestProfileWithoutTheOverride`, `TestProfileNeverQueued`,
+`TestProfileOverAChangedTable`, `TestProfileSaysEverything`,
+`TestProfileRefusals`, `TestProfileNames`; `internal/web::TestProfileForm`.
 
 ### D-030: Notices from automations, and a kept list of every notice
 **Context** (owner, 2026-11-21): a sidecar should tell the owner what it
@@ -201,8 +383,7 @@ apart from the inverter's own (41023). foxess-local showed it read-only.
 **Rejected**: changing the inverter's export limit (41023) for the
 window: it is the site's legal limit (here 5 kW), and a foxess-local or
 sidecar that stops would leave it changed.
-**Traces**: `internal/gateway::TestValidateScheduleExportLimit`,
-`TestScheduleReadsGroupParams`, `TestScheduleWritesExportLimit`,
+**Traces**: `internal/gateway::TestScheduleReadsGroupParams`, `TestScheduleWritesExportLimit`,
 `TestScheduleExportLimitHeldOrMissing`; `internal/api::TestPutScheduleExportLimit`,
 `TestPutScheduleExportLimitBounds`, `TestScheduleOverrideSelfUseExport`,
 `TestScheduleOverrideNoStaleLimit`, `TestScheduleOverrideSelfUseNeedsLimit`.

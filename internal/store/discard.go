@@ -9,9 +9,8 @@ import (
 
 // The disk-pressure path (internal/diskguard): discard the oldest raw
 // data whatever its session, and give the space back to the filesystem.
-// The retention pass (Maintain) only reaps finished sessions, so a
-// long-lived session's rows grow until it closes; on a small device the
-// disk can fill first.
+// The retention pass (Maintain) keeps the configured window; on a small
+// device the disk can fill before that.
 
 // autoVacuumIncremental is PRAGMA auto_vacuum's INCREMENTAL mode: freed
 // pages are returned to the filesystem by PRAGMA incremental_vacuum
@@ -35,8 +34,13 @@ type DiscardReport struct {
 // Per-table batched deletes (fixed statements: the table is never a
 // parameter).
 const (
-	discardFramesSQL    = `DELETE FROM frames WHERE rowid IN (SELECT rowid FROM frames WHERE ts < ? LIMIT ?)`
-	discardChunksSQL    = `DELETE FROM chunks WHERE rowid IN (SELECT rowid FROM chunks WHERE ts < ? LIMIT ?)`
+	discardFramesSQL = `DELETE FROM frames WHERE rowid IN (SELECT rowid FROM frames WHERE ts < ? LIMIT ?)`
+	discardChunksSQL = `DELETE FROM chunks WHERE rowid IN (SELECT rowid FROM chunks WHERE ts < ? LIMIT ?)`
+	// The retention pass runs every minute: these look only at the oldest
+	// rows (rows arrive in time order) instead of scanning the table.
+	reapFramesSQL       = `DELETE FROM frames WHERE ts < ? AND rowid IN (SELECT rowid FROM frames ORDER BY rowid LIMIT ?)`
+	reapChunksSQL       = `DELETE FROM chunks WHERE ts < ? AND rowid IN (SELECT rowid FROM chunks ORDER BY rowid LIMIT ?)`
+	discardAuditSQL     = `DELETE FROM audit_events WHERE rowid IN (SELECT rowid FROM audit_events WHERE ts < ? LIMIT ?)`
 	discardTelemetrySQL = `DELETE FROM telemetry WHERE rowid IN (SELECT rowid FROM telemetry WHERE ts < ? LIMIT ?)`
 )
 
@@ -74,10 +78,16 @@ func (s *Store) OldestRaw() (time.Time, bool, error) {
 // never deletes telemetry the rollup has not covered, so the history
 // survives as 15-minute buckets. Deletes run in bounded batches.
 func (s *Store) DiscardRawBefore(cutoff time.Time) (DiscardReport, error) {
-	var rep DiscardReport
 	if _, err := s.RollUp(); err != nil {
-		return rep, err
+		return DiscardReport{}, err
 	}
+	return s.deleteRaw(cutoff, discardFramesSQL, discardChunksSQL)
+}
+
+// deleteRaw deletes the raw rows older than cutoff, but no telemetry
+// past the rollup watermark.
+func (s *Store) deleteRaw(cutoff time.Time, framesSQL, chunksSQL string) (DiscardReport, error) {
+	var rep DiscardReport
 	wm, err := s.lastBucket()
 	if err != nil {
 		return rep, err
@@ -90,10 +100,10 @@ func (s *Store) DiscardRawBefore(cutoff time.Time) (DiscardReport, error) {
 		}
 	}
 	c := encTS(cutoff)
-	if rep.Frames, err = s.deleteBatched(discardFramesSQL, c); err != nil {
+	if rep.Frames, err = s.deleteBatched(framesSQL, c); err != nil {
 		return rep, err
 	}
-	if rep.Chunks, err = s.deleteBatched(discardChunksSQL, c); err != nil {
+	if rep.Chunks, err = s.deleteBatched(chunksSQL, c); err != nil {
 		return rep, err
 	}
 	if !teleCut.IsZero() {

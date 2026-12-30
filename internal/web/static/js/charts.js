@@ -1,3 +1,4 @@
+// @ts-check
 // charts.js — small-multiple time-series charts (hand-written SVG).
 //
 // Design (dataviz skill): one series per row, the entity's fixed color
@@ -60,12 +61,14 @@ function yScale(values, fixed, zero = true) {
 }
 
 // X ticks: local-time aligned steps chosen for the span.
+/** @type {Array<[number, string]>} */
 const X_STEPS = [
   [5 * 60, "time"], [15 * 60, "time"], [30 * 60, "time"], [3600, "time"],
   [3 * 3600, "time"], [6 * 3600, "time"], [12 * 3600, "time"],
   [86400, "day"], [2 * 86400, "day"], [7 * 86400, "day"],
 ];
 
+/** @param {number} t0 @param {number} t1 @param {number} width */
 function xTicks(t0, t1, width) {
   const maxTicks = Math.max(2, Math.floor(width / 90));
   const span = t1 - t0;
@@ -89,6 +92,7 @@ const fmtTick = ({ t, kind }) => {
 
 const fmtTipTime = (t, step) => {
   const d = new Date(t * 1000);
+  /** @type {Intl.DateTimeFormatOptions} */
   const opts = step >= 3600
     ? { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }
     : { hour: "2-digit", minute: "2-digit" };

@@ -178,6 +178,26 @@ func newRealMaintHarness(t *testing.T) (*harness, *forward.Maintenance) {
 	return h, m
 }
 
+// startMaintRun runs the machine's expiry loop for the rest of the
+// synctest bubble. Run checks for expiry once before its first tick;
+// waiting for that check here keeps a late-scheduled goroutine from
+// making it after the test has advanced the clock, which would reap the
+// window with no tick.
+func startMaintRun(ctx context.Context, m *forward.Maintenance) {
+	go m.Run(ctx)
+	synctest.Wait()
+}
+
+// advanceIntoReapLag moves the clock past a 1 s window's deadline while
+// the machine, which has not ticked, still reports it active.
+func advanceIntoReapLag(t *testing.T, h *harness, m *forward.Maintenance) {
+	t.Helper()
+	h.clk.advance(1500 * time.Millisecond)
+	if !m.Active() {
+		t.Fatal("the machine reaped before the reopen; the gap is not exercised")
+	}
+}
+
 // TestMaintReopenInExpiryGapDropsClaim: the maintenance machine flips
 // Active() only on its expiry tick, so a capture-less reopen landing
 // inside the reap lag must still drop the stale claim (the residual half
@@ -187,17 +207,14 @@ func TestMaintReopenInExpiryGapDropsClaim(t *testing.T) {
 		h, m := newRealMaintHarness(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		go m.Run(ctx)
+		startMaintRun(ctx, m)
 		openCaptureWindow(t, h, pathMaintenance, "1s")
 		if !h.cap.Active() {
 			t.Fatal("the window did not start recording")
 		}
 		// Past the deadline, inside the reap lag: the machine's
 		// state-based Active() still reports true until its tick runs.
-		h.clk.advance(1500 * time.Millisecond)
-		if !m.Active() {
-			t.Fatal("the machine reaped before the reopen; the gap is not exercised")
-		}
+		advanceIntoReapLag(t, h, m)
 		rr := h.do(t, httpPost, pathMaintenance, RoleInstaller,
 			map[string]any{durationField: windowDuration})
 		if rr.Code != http.StatusOK {
@@ -221,9 +238,9 @@ func TestMaintReopenCaptureTrueStartsFreshSession(t *testing.T) {
 		h, m := newRealMaintHarness(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		go m.Run(ctx)
+		startMaintRun(ctx, m)
 		openCaptureWindow(t, h, pathMaintenance, "1s")
-		h.clk.advance(1500 * time.Millisecond)
+		advanceIntoReapLag(t, h, m)
 		openCaptureWindow(t, h, pathMaintenance, windowDuration)
 		list, err := h.cap.List()
 		if err != nil {

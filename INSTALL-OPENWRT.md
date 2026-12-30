@@ -31,7 +31,7 @@ or amd64.
    `config.example.toml` to the router:
 
    ```sh
-   scp -O -r deploy config.example.toml foxess-local_linux_arm64 root@192.168.2.1:/tmp/foxess/
+   scp -O -r deploy config.example.toml foxess-local_linux_arm64 SHA256SUMS root@192.168.2.1:/tmp/foxess/
    ```
 
 3. On the router:
@@ -93,6 +93,13 @@ same way.
 
 ## Things to know
 
+- **The signature is checked on your PC, not on the router.** The installer
+  only compares the binary with `SHA256SUMS` when that file is next to it.
+- **NTP and DNS are closed to the inverter** since v0.12: it needs neither.
+  `ALLOW_NTP=1` or `ALLOW_DNS=1` in `/etc/foxess-local/gate.env` (then
+  `/etc/init.d/foxess-gate reload`) opens one. DHCP stays open.
+- **A new install shows nothing without a token** (`[access]
+  public_read_only = false`). An existing config keeps its setting.
 - **Pass `--inverter-mac`.** The router is also the dongle's DHCP server,
   and a DHCP discover comes from 0.0.0.0, so the gate can only let it
   through by MAC. Without the MAC, renewals still pass by address, but a

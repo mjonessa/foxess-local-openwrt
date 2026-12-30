@@ -82,7 +82,7 @@ const (
 	applianceFlag   = "--appliance"
 )
 
-// TestProvisionArgs (D-031): the appliance modes' option rules, checked
+// TestProvisionArgs (D-038): the appliance modes' option rules, checked
 // before anything else (so here without root).
 func TestProvisionArgs(t *testing.T) {
 	for _, c := range []struct {
@@ -119,7 +119,7 @@ func TestProvisionWizardUnit(t *testing.T) {
 	}
 }
 
-// TestProvisionClientWiFi (D-031): --seal removes the Wi-Fi client
+// TestProvisionClientWiFi (D-038): --seal removes the Wi-Fi client
 // connections (the preparer's network) and nothing else: not the
 // image's or the wizard's hotspots, not other connection types.
 func TestProvisionClientWiFi(t *testing.T) {

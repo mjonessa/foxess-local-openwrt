@@ -228,20 +228,23 @@ cat "$FLOWS"
 	dhcpBcast := "udp      17 29 src=192.0.2.10 dst=255.255.255.255 sport=68 dport=67 [UNREPLIED] src=255.255.255.255 dst=192.0.2.10 sport=67 dport=68 mark=0 use=1\n"
 	dhcpOther := "udp      17 29 src=192.0.2.10 dst=203.0.113.9 sport=68 dport=67 src=203.0.113.9 dst=192.0.2.10 sport=67 dport=68 mark=0 use=1\n"
 	other := "tcp      6 431995 ESTABLISHED src=192.0.2.10 dst=203.0.113.9 sport=40000 dport=443 src=203.0.113.9 dst=192.0.2.10 sport=443 dport=40000 [ASSURED] mark=0 use=1\n"
+	ntp := "udp      17 25 src=192.0.2.10 dst=203.0.113.9 sport=40000 dport=123 src=203.0.113.9 dst=192.0.2.10 sport=123 dport=40000 mark=0 use=1\n"
+	dns := "udp      17 25 src=192.0.2.10 dst=192.0.2.1 sport=40000 dport=53 src=192.0.2.1 dst=192.0.2.10 sport=53 dport=40000 mark=0 use=1\n"
 	for name, tc := range map[string]struct {
 		flows string
 		ok    bool
+		allow string // a gate.env opt-in
 	}{
-		"live 14431 flow":      {live, true},
-		"port 443":             {live + other, false},
-		"dhcp to this machine": {live + dhcp, true},
-		"dhcp broadcast":       {live + dhcpBcast, true},
-		"dhcp elsewhere":       {live + dhcpOther, false},
+		"live 14431 flow": {live, true, ""}, "port 443": {live + other, false, ""},
+		"ntp": {ntp, false, ""}, "ntp allowed": {ntp, true, "ALLOW_NTP=1"},
+		"dns": {dns, false, ""}, "dns allowed": {dns, true, "ALLOW_DNS=1"},
+		"dhcp to this machine": {live + dhcp, true, ""}, "dhcp broadcast": {live + dhcpBcast, true, ""},
+		"dhcp elsewhere": {live + dhcpOther, false, ""},
 	} {
 		flows := filepath.Join(dir, strings.ReplaceAll(name, " ", "_"))
 		write(t, flows, tc.flows)
 		status := filepath.Join(dir, "status-"+strings.ReplaceAll(name, " ", "_"))
-		env := append(gateEnv(t, ""), "CONNTRACK="+fake, "FLOWS="+flows, "APPLY=true", "STATUS_DIR="+status)
+		env := append(gateEnv(t, ""), "CONNTRACK="+fake, "FLOWS="+flows, "APPLY=true", "STATUS_DIR="+status, tc.allow)
 		out := gateNS(t, env, `
 bash apply-gate.sh up >/dev/null
 if bash check-gate.sh; then echo "== check ok"; else echo "== check failed"; fi
@@ -263,7 +266,7 @@ if bash check-gate.sh; then echo "== check ok"; else echo "== check failed"; fi
 	}
 }
 
-// TestGateConfigured (D-031): `configured` is the gate units'
+// TestGateConfigured (D-038): `configured` is the gate units'
 // ExecCondition. With no inverter address (installer --no-inverter) it
 // exits 1 and says why, so systemd leaves the units inactive instead of
 // failed (foxess-local.service Wants the gate); with one it exits 0.
@@ -404,6 +407,18 @@ func TestGateUnitNeedsNoNetwork(t *testing.T) {
 // veth: the "inverter" dials a cloud address through the gateway; this
 // test binary plays both ends (TestGateE2EHelper).
 func TestGateTproxyDelivers(t *testing.T) {
+	out := gateE2E(t, "", "")
+	if !strings.Contains(out, "E2E accepted 192.0.2.10 -> 203.0.113.7:14431") {
+		t.Errorf("the tproxied flow did not reach the listener:\n%s", out)
+	}
+}
+
+// gateE2E applies the gate between an inverter namespace and a listener
+// in this one, then dials the cloud address from the inverter. setup
+// adds to the network first; before runs once the listener is up, ahead
+// of the inverter's dial.
+func gateE2E(t *testing.T, setup, before string) string {
+	t.Helper()
 	if err := exec.Command("unshare", "-rnm", "true").Run(); err != nil {
 		t.Skipf("no unprivileged mount+network namespaces here: %v", err)
 	}
@@ -412,7 +427,7 @@ func TestGateTproxyDelivers(t *testing.T) {
 		t.Fatal(err)
 	}
 	helper := self + " -test.run=^TestGateE2EHelper$"
-	out := gateNS(t, append(gateEnvNoRoute(t), "GATE_E2E_HELPER="+helper), `
+	return gateNS(t, append(gateEnvNoRoute(t), "GATE_E2E_HELPER="+helper), `
 exec unshare -m bash -euo pipefail -c '
 mount -t tmpfs none /run && mkdir -p /run/netns
 ip netns add inv
@@ -421,17 +436,16 @@ ip link set inv0 netns inv
 ip addr add 192.0.2.1/24 dev gw0; ip link set gw0 up
 ip -n inv addr add 192.0.2.10/24 dev inv0; ip -n inv link set inv0 up
 ip -n inv route add default via 192.0.2.1
+`+setup+`
 bash apply-gate.sh up
 mkfifo /run/ready
 exec 3<>/run/ready  # read-write: never blocks, so the read below stays bounded
 GATE_E2E_ROLE=listen GATE_E2E_READY=/run/ready $GATE_E2E_HELPER & l=$!
 read -r -t 10 _ <&3
+`+before+`
 GATE_E2E_ROLE=dial ip netns exec inv $GATE_E2E_HELPER
 wait $l
 '`)
-	if !strings.Contains(out, "E2E accepted 192.0.2.10 -> 203.0.113.7:14431") {
-		t.Errorf("the tproxied flow did not reach the listener:\n%s", out)
-	}
 }
 
 // TestGateE2EHelper is TestGateTproxyDelivers's two ends; it does
@@ -458,7 +472,7 @@ func TestGateE2EHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 		if tl, ok := l.(*net.TCPListener); ok {
-			_ = tl.SetDeadline(time.Now().Add(5 * time.Second))
+			_ = tl.SetDeadline(time.Now().Add(10 * time.Second))
 		}
 		c, err := l.Accept()
 		if err != nil {
@@ -467,12 +481,23 @@ func TestGateE2EHelper(t *testing.T) {
 		host, _, _ := net.SplitHostPort(c.RemoteAddr().String())
 		fmt.Printf("E2E accepted %s -> %s\n", host, c.LocalAddr())
 	case "dial":
-		c, err := net.DialTimeout("tcp4", "203.0.113.7:14431", 3*time.Second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = c.Close()
+		gateE2EDial(t)
 	}
+}
+
+// gateE2EDial connects to GATE_E2E_DIAL, by default a cloud address.
+func gateE2EDial(t *testing.T) {
+	t.Helper()
+	addr := os.Getenv("GATE_E2E_DIAL")
+	if addr == "" {
+		addr = "203.0.113.7:14431"
+	}
+	//nolint:gosec // G704: the address is the test's own, inside its network namespace
+	c, err := net.DialTimeout("tcp4", addr, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
 }
 
 // TestGateCheckTellsBlockedFromUnfiltered (DEF-012): the check found

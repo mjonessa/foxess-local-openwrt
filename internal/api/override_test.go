@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"foxesslocal/internal/frame"
+	"foxesslocal/internal/schedule"
 )
 
 // Window times and the standard token's name, as the tests use them.
@@ -17,6 +18,7 @@ const (
 	tm1159 = "11:59"
 	tm1200 = "12:00"
 	tm1230 = "12:30"
+	tm1300 = "13:00"
 	tm1358 = "13:58"
 	tm1530 = "15:30"
 	tm1500 = "15:00"
@@ -40,72 +42,11 @@ func ownerTable() []uint16 {
 	return t
 }
 
-// ownerSchedule is ownerTable as the API reads it.
-func ownerSchedule() Schedule {
-	g := func(i int) ScheduleGroup {
-		return ScheduleGroup{Index: i, Start: hhmmZero, End: hhmmZero, WorkMode: workModeSelfUse, MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 10}
-	}
-	s := Schedule{Enabled: true, Groups: []ScheduleGroup{g(1), g(2), g(3), g(4), g(5), g(6), g(7), g(8)}}
-	s.Groups[1] = ScheduleGroup{Index: 2, Enabled: true, Start: tm1102, End: tm1358, WorkMode: workModeForceCharge, MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 81, FdPwrW: 10500}
-	s.Groups[3] = ScheduleGroup{Index: 4, Enabled: true, Start: tm1750, End: tm2000, WorkMode: workModeForceDischarge, MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 50, FdPwrW: 10076}
-	s.Groups[5] = ScheduleGroup{Index: 6, Enabled: true, Start: hhmmZero, End: hhmmDayEnd, WorkMode: workModeSelfUse, MaxSocPct: 100, MinSocOnGridPct: 11, FdSocPct: 10}
-	return s
-}
-
-// TestPlanOverride (D-029): the window lies inside or beside every
-// group it meets (cut short where one begins inside it, or ends first
-// around its start), in the lowest free group below each group it lies
-// inside; the owner's groups never move.
-func TestPlanOverride(t *testing.T) {
-	m := minuteOf
-	busy1 := ownerSchedule()
-	busy1.Groups[0] = ScheduleGroup{Index: 1, Enabled: true, Start: "06:00", End: "07:00", WorkMode: workModeFeedIn, MaxSocPct: 100, MinSocOnGridPct: 10, FdSocPct: 10}
-	renewing := ownerSchedule()
-	renewing.Groups[0] = ScheduleGroup{Index: 1, Enabled: true, Start: tm1500, End: tm1530, WorkMode: workModeForceDischarge, MaxSocPct: 100, MinSocOnGridPct: 11, FdSocPct: 30, FdPwrW: 5000}
-	off := ownerSchedule()
-	off.Enabled = false
-	cases := []struct {
-		name     string
-		sched    Schedule
-		lo, hi   string
-		own      int
-		group    int
-		end      string
-		base     int
-		wantCode string
-	}{
-		{"inside the default", ownerSchedule(), tm1500, tm1530, 0, 1, tm1530, 6, ""},
-		{"cut where a window begins", ownerSchedule(), "17:40", "18:10", 0, 1, tm1750, 6, ""},
-		{"inside a force window", ownerSchedule(), tm1200, tm1230, 0, 1, tm1230, 2, ""},
-		{"cut where the window around it ends", ownerSchedule(), "13:50", "14:20", 0, 1, "13:59", 2, ""}, // 13:58 is its last minute
-		{"no free group before the window around it", busy1, tm1200, tm1230, 0, 0, "", 0, "override_no_group"},
-		{"a renewal keeps its group", renewing, tm1500, "16:00", 1, 1, "16:00", 6, ""},
-		{"below the default when group 1 is taken", busy1, tm1500, tm1530, 0, 3, tm1530, 6, ""},
-		{"scheduler off", off, tm1500, tm1530, 0, 0, "", 0, "override_unavailable"},
-	}
-	for _, c := range cases {
-		plan, p := planOverride(c.sched, m(c.lo), m(c.hi), c.own)
-		if c.wantCode != "" {
-			if p == nil || p.Code != c.wantCode {
-				t.Errorf("%s: problem %+v, want %s", c.name, p, c.wantCode)
-			}
-			continue
-		}
-		if p != nil {
-			t.Errorf("%s: problem %+v", c.name, p)
-			continue
-		}
-		if plan.group != c.group || plan.end != m(c.end) || plan.base.Index != c.base {
-			t.Errorf("%s: group %d end %d base %d, want %d %s %d", c.name, plan.group, plan.end, plan.base.Index, c.group, c.end, c.base)
-		}
-	}
-}
-
 // seedOwner records the owner's table and the inverter's clock (15:00
 // on the inverter at ts).
 func seedOwner(h *harness, ts time.Time) {
-	h.st.RecordRegisters(ts, 48000, []uint16{1, 0, 0, 0, 0, 0, 0, 0, 0, 0})
-	h.st.RecordRegisters(ts, 48010, ownerTable())
+	h.seedRegs(ts, 48000, []uint16{1, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	h.seedRegs(ts, 48010, ownerTable())
 	h.st.RecordRegisters(ts, 40000, []uint16{2026, 11, 8, 15, 0, 0})
 }
 
@@ -322,8 +263,8 @@ func TestRunOverridesExpiry(t *testing.T) {
 		h := newHarness(t)
 		start := time.Now()
 		h.srv.clock = time.Now
-		h.st.RecordRegisters(start, 48000, []uint16{1, 0, 0, 0, 0, 0, 0, 0, 0, 0})
-		h.st.RecordRegisters(start, 48010, ownerTable())
+		h.seedRegs(start, 48000, []uint16{1, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+		h.seedRegs(start, 48010, ownerTable())
 		h.st.RecordRegisters(start, 40000, []uint16{2026, 11, 8, 15, 0, 0})
 		if rr := h.do(t, httpPut, pathOverride, RoleStandard, overrideBody(start.Add(20*time.Minute), 30)); rr.Code != http.StatusOK {
 			t.Fatalf("PUT: %d %s", rr.Code, rr.Body.String())
@@ -356,10 +297,10 @@ func TestOverrideWindowEdges(t *testing.T) {
 		t.Fatalf("injected %d frames", n)
 	}
 	wall := time.Date(2026, 11, 8, 23, 40, 0, 0, time.UTC)
-	if hi := askedEnd(wall, time.Hour); hi != 24*60 {
+	if hi := schedule.AskedEnd(wall, time.Hour); hi != 24*60 {
 		t.Fatalf("across midnight: end %d, want %d (23:59 is the last minute)", hi, 24*60)
 	}
-	g := overrideGroup(overridePlan{group: 1, end: 24 * 60}, overrideRequest{Mode: workModeSelfUse}, 23*60+40)
+	g := overrideGroup(schedule.Plan{Group: 1, End: 24 * 60}, overrideRequest{Mode: workModeSelfUse}, 23*60+40)
 	if g.Start != "23:40" || g.End != hhmmDayEnd {
 		t.Fatalf("group %s–%s, want 23:40–%s", g.Start, g.End, hhmmDayEnd)
 	}

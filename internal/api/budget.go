@@ -45,28 +45,28 @@ func (s *Server) handleWriteBudgetReset(w http.ResponseWriter, _ *http.Request, 
 	}
 	s.gw.ResetWriteBudget()
 	s.auditCommand(tk, "write budget reset (every setting's)", confirmedNotApplicable)
-	s.publishBudget()
+	s.publishState(SectionWriteBudget)
 	writeJSON(w, http.StatusOK, struct {
 		WriteBudget map[string]WriteBudget `json:"write_budget"`
 	}{s.writeBudget()})
 }
 
-// publishBudget publishes the state with the write budget changed.
-func (s *Server) publishBudget() {
+// publishState publishes the state with one section changed.
+func (s *Server) publishState(section string) {
 	if s.bus == nil {
 		return
 	}
 	st, err := s.st.QueryState()
 	if err != nil {
-		slog.Warn("write budget: state unreadable", "err", err)
+		slog.Warn("config event: state unreadable", "section", section, "err", err)
 		return
 	}
 	body, err := s.buildState(st)
 	if err != nil {
-		slog.Warn("write budget: state unreadable", "err", err)
+		slog.Warn("config event: state unreadable", "section", section, "err", err)
 		return
 	}
-	s.bus.PublishConfig(ConfigEvent{Changed: []string{SectionWriteBudget}, State: body})
+	s.bus.PublishConfig(ConfigEvent{Changed: []string{section}, State: body})
 }
 
 // kindFeature names each budgeted command by its identity.writes feature.

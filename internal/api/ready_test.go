@@ -90,7 +90,7 @@ func TestReadyzHostChecks(t *testing.T) {
 	}
 }
 
-// TestReadyzNoInverter (D-031): installed without an inverter address
+// TestReadyzNoInverter (D-038): installed without an inverter address
 // (installer --no-inverter, an OpenStick awaiting its wizard), the
 // inverter check is a warning that says so, not a failure: the service
 // is degraded, not broken. The setup checklist says the same.

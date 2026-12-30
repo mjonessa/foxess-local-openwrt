@@ -636,6 +636,33 @@ dl.kv {
 
 /* ---- dialogs ---- */
 
+/* a profile's changes, a line per group */
+#confirm-body { white-space: pre-line; }
+#profiles { margin-top: 1rem; }
+/* three buttons beside the name leave it no room on a phone */
+#profiles .item { flex-wrap: wrap; }
+#profiles .item-main { flex: 1 1 12rem; }
+/* the name field: label above the input, not beside it (the input covers the text) */
+#profiles label, #profile-edit label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+#profile-edit { margin-bottom: 1rem; }
+/* a description keeps its line breaks */
+.profile-desc { white-space: pre-line; }
+#profiles textarea, #profile-edit textarea {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel-alt);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
+  resize: vertical;
+}
+
 .dlg {
   border: 1px solid var(--line);
   border-radius: 10px;

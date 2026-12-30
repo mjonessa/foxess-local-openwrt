@@ -122,6 +122,7 @@
 # raw_hours = 72          # dense raw frames, measured from connection close
 # buckets_days = 365      # 15-minute rollups
 # chunk_bytes_hours = 0   # captured payload bytes; 0 = off (dev/trace only)
+# audit_days = 365         # audit events kept; 0 = keep forever
 # capture_max_mb = 256   # one maintenance window's capture (when opened with
 #                        # "capture"): recording stops at this size
 

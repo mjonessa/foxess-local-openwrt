@@ -181,7 +181,7 @@ func (s *Server) call(r *http.Request, params json.RawMessage) (any, *rpcError) 
 		}
 		return toolResult(true, err.Error()), nil
 	}
-	return toolResult(status >= http.StatusBadRequest, body), nil
+	return toolResult(status >= http.StatusBadRequest, withoutSerial(body)), nil
 }
 
 // toolResult is a tools/call result: the API's answer as text, and as

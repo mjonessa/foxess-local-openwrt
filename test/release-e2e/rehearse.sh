@@ -24,7 +24,12 @@
 #      API reports the rollback;
 #   5. an older download's installer refuses to downgrade; re-running the
 #      installer keeps the config and the token;
-#   6. uninstall --purge removes everything.
+#   6. a tampered download is refused before it runs; a new install needs
+#      a token to read; systemd's watchdog is armed; another machine
+#      cannot reach the inverter port;
+#   7. a backup taken while the app runs restores: a setting changed and
+#      a token added since are gone, the old token still works;
+#   8. uninstall --purge removes everything.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -70,12 +75,15 @@ log "building three signed releases with a throwaway key"
 SRC="$WORK/src"
 mkdir -p "$SRC"
 (cd "$ROOT" && git ls-files -co --exclude-standard -z | xargs -0 cp --parents -t "$SRC")
-minisign -G -W -p "$WORK/key.pub" -s "$WORK/key.sec" >/dev/null
+# an Ed25519 key, like the real one: minisign 2 needs -E for it, older
+# versions know no other kind (and no -E)
+minisign -G -E -W -p "$WORK/key.pub" -s "$WORK/key.sec" >/dev/null 2>&1 ||
+	minisign -G -W -p "$WORK/key.pub" -s "$WORK/key.sec" >/dev/null
 cp "$WORK/key.pub" "$SRC/deploy/release-key.pub"
 build() { # build TAG
 	(cd "$SRC" && ARCHES=amd64 deploy/release.sh "$1" "$REPO" "$WORK/$1" >/dev/null)
 	minisign -S -s "$WORK/key.sec" -m "$WORK/$1/SHA256SUMS" -x "$WORK/$1/SHA256SUMS.minisig" -t "foxess-local $1" >/dev/null
-	minisign -V -p "$WORK/key.pub" -m "$WORK/$1/SHA256SUMS" >/dev/null || fail "$1: minisign rejects the signature"
+	minisign -V -p "$WORK/key.pub" -m "$WORK/$1/SHA256SUMS" -x "$WORK/$1/SHA256SUMS.minisig" >/dev/null || fail "$1: minisign rejects the signature"
 	"$WORK/$1/foxess-local_linux_amd64" verify-release "$WORK/$1" >/dev/null || fail "$1: verify-release"
 	[ "$("$WORK/$1/foxess-local_linux_amd64" version)" = "$1" ] || fail "$1: version stamp"
 }
@@ -167,6 +175,27 @@ api() { vm curl -sS -H "'Authorization: Bearer $TOKEN'" "$@"; }
 update_field() { api http://127.0.0.1:18080/api/v1/update | python3 -c "import json,sys; print(json.load(sys.stdin).get('$1') or '')"; }
 [ "$(update_field current)" = v0.0.1 ] || fail "the app does not report v0.0.1"
 
+log "a new install is closed, watched and gated"
+[ "$(vm "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/state")" = 401 ] ||
+	fail "a new install answers /state without a token"
+vm "systemctl show foxess-local -p WatchdogUSec" | grep -q "=3min" || fail "the watchdog is not armed: $(vm "systemctl show foxess-local -p WatchdogUSec")"
+vm "ip netns add lan && ip link add e2e0 type veth peer name e2e1 && ip link set e2e1 netns lan &&
+	ip addr add 10.99.0.1/24 dev e2e0 && ip link set e2e0 up &&
+	ip -n lan addr add 10.99.0.2/24 dev e2e1 && ip -n lan link set e2e1 up"
+vm "ip netns exec lan curl -s -m 5 -o /dev/null http://10.99.0.1:18080/healthz" || fail "the other machine cannot reach this one at all: the next check would prove nothing"
+if vm "ip netns exec lan timeout 5 bash -c ': </dev/tcp/10.99.0.1/14431'" 2>/dev/null; then
+	fail "another machine reached the inverter port"
+fi
+vm "ip netns del lan"
+
+log "a tampered download is refused before it runs"
+vm "cp -r /root/v0.0.1 /root/tampered && cd /root/tampered && printf '#!/bin/sh\ntouch /root/PWNED\n' >foxess-local_linux_amd64"
+if vm "cd /root/tampered && bash installer.sh install --fix --allow-unsigned" >"$WORK/tampered.log" 2>&1; then
+	fail "the installer accepted a tampered binary"
+fi
+grep -q "does not match SHA256SUMS" "$WORK/tampered.log" || fail "no checksum refusal: $(tail -3 "$WORK/tampered.log")"
+vm "! test -e /root/PWNED && rm -r /root/tampered" || fail "the tampered binary ran"
+
 # point the release check at the fake API (a drop-in, as a mirror would)
 put "$WORK/www" /root/www
 vm "mkdir -p /etc/systemd/system/foxess-local.service.d && printf '[Service]\nEnvironment=FOXESS_UPDATE_API=http://127.0.0.1:8099\n' >/etc/systemd/system/foxess-local.service.d/e2e.conf && systemctl daemon-reload && systemctl restart foxess-local"
@@ -230,7 +259,24 @@ vm "cmp /etc/foxess-local/config.toml /root/config.before" || fail "the re-insta
 grep -Eq 'fl_[0-9a-f]+' "$WORK/reinstall.log" && fail "the re-install minted a second token"
 wait_current v0.0.2 60
 
-# ---- 6. uninstall ----
+# ---- 6. backup and restore ----
+log "a backup restores"
+FL="runuser -u foxess -- /var/lib/foxess-local/bin/foxess-local"
+capacity() { api http://127.0.0.1:18080/api/v1/state | python3 -c "import json,sys; print(json.load(sys.stdin)['battery']['capacity_wh'])"; }
+set_capacity() { api -X PUT -H "'Content-Type: application/json'" -d "'{\"battery.capacity_wh\": $1}'" http://127.0.0.1:18080/api/v1/settings >/dev/null; }
+set_capacity 11000
+[ "$(capacity)" = 11000 ] || fail "the setting did not take: $(capacity)"
+vm "install -d -m 0700 -o foxess -g foxess /var/backups/foxess-local && $FL backup /var/backups/foxess-local/a.tar.gz" >/dev/null
+set_capacity 22000
+if vm "$FL restore -force /var/backups/foxess-local/a.tar.gz" >"$WORK/restore.log" 2>&1; then
+	fail "a restore ran under the running service"
+fi
+vm "systemctl stop foxess-local && $FL restore -force /var/backups/foxess-local/a.tar.gz && systemctl start foxess-local" >"$WORK/restore.log"
+wait_current v0.0.2 60
+[ "$(capacity)" = 11000 ] || fail "the restored setting is $(capacity), not 11000"
+vm "rm -r /var/backups/foxess-local"
+
+# ---- 7. uninstall ----
 log "uninstall --purge"
 vm "cd /root/v0.0.1 && bash installer.sh uninstall --purge" >/dev/null
 vm "! systemctl cat foxess-local foxess-gate >/dev/null 2>&1" || fail "units left after uninstall"
@@ -247,4 +293,4 @@ if [ "$DISTRO" = fedora43 ]; then
 $(cat "$WORK/avc.log")"
 	fi
 fi
-log "PASS ($DISTRO): build, sign, verify, install, upgrade, commit, rollback, re-install, uninstall"
+log "PASS ($DISTRO): build, sign, verify, install, upgrade, commit, rollback, re-install, backup, restore, uninstall"

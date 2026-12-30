@@ -24,7 +24,7 @@ func TestLoadEmptyFileDefaults(t *testing.T) {
 	assert.Equal(t, "/var/lib/foxess-local/tokens.json", cfg.Tokens.Path)
 	assert.Equal(t, "/var/lib/foxess-local/certs/cert-manifest.json", cfg.Certs.Manifest)
 	assert.Equal(t, policy.ModeOff, cfg.Forward.Mode) // nothing reaches the cloud without a choice (install review I1)
-	assert.Equal(t, config.Retention{RawHours: 72, BucketDays: 365, MinFreeMB: config.DefaultMinFreeMB, CaptureMaxMB: config.DefaultCaptureMaxMB}, cfg.Retention)
+	assert.Equal(t, config.Retention{RawHours: 72, BucketDays: 365, AuditDays: new(365), MinFreeMB: config.DefaultMinFreeMB, CaptureMaxMB: config.DefaultCaptureMaxMB}, cfg.Retention)
 	assert.True(t, cfg.Access.PublicReadOnly)
 	assert.False(t, cfg.Access.PublicAllPages)
 	assert.False(t, cfg.Net.AllowPublic)

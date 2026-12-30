@@ -28,6 +28,9 @@ func TestClockKeepingCheck(t *testing.T) {
 			Last:    &siteclock.Event{At: at, Kind: siteclock.EventCorrected, Summary: setTo},
 			Landing: &siteclock.Landing{At: at, Aimed: -2500 * time.Millisecond, Landed: -2530 * time.Millisecond},
 		}, checkOK, "set to 13:51:00; it landed 30 ms behind its aim", false},
+		{"store held", siteclock.Status{Held: "the last clock write could not be read", StoreUnread: true}, checkWarn, "could not be read", true},
+		{"run kept", siteclock.Status{Since: at.Add(-time.Hour), Lead: siteclock.Lead{Dir: 1, Streak: 3}}, checkOK, "the clock has run ahead for 3 corrections in a row", false},
+		{"run of one", siteclock.Status{Since: at.Add(-time.Hour), Lead: siteclock.Lead{Dir: -1, Streak: 1}}, checkOK, "the last correction was for a clock running behind", false},
 		// The planned landing precedes the echo that stamps Last.At: the
 		// normal round trip, which used to hide the measurement (Greptile,
 		// 2026-12-16).
