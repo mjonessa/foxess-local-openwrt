@@ -35,6 +35,9 @@ version; anything else bumps the patch version.
   `PUT /schedule` works as before. With the inverter offline, a save
   that carries one is refused instead of waiting to be sent.
 - `PUT /schedule` takes the schedule exactly as `GET /state` shows it.
+- `GET /state` says the highest power the inverter accepts in a schedule
+  window (`identity.schedule_power`), so far for the KH10. A higher one
+  is refused before anything is written.
 
 ### Changed
 

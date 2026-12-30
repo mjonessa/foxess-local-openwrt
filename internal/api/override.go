@@ -158,6 +158,15 @@ func (r overrideRequest) validateExport() *problem {
 	return nil
 }
 
+// validatePower keeps the window to the inverter's maximum power, where
+// that is known (validateForce has the general bound).
+func (r overrideRequest) validatePower(power *SchedulePower) *problem {
+	if power == nil || r.FdPwrW == nil || *r.FdPwrW <= power.MaxW {
+		return nil
+	}
+	return badFieldPtr("fd_pwr_w", overPowerText(power.MaxW))
+}
+
 // validateForce checks a force window's cut-off SoC and power.
 func (r overrideRequest) validateForce() *problem {
 	if r.FdSocPct == nil {
@@ -348,8 +357,17 @@ func (s *Server) handleOverridePut(w http.ResponseWriter, r *http.Request, tk To
 		writeProblem(w, http.StatusBadRequest, badField("body", err.Error()))
 		return
 	}
+	power, err := s.schedulePower()
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
 	now := s.clock()
-	if p := req.validate(now); p != nil {
+	p := req.validatePower(power)
+	if p == nil {
+		p = req.validate(now)
+	}
+	if p != nil {
 		writeProblem(w, http.StatusBadRequest, *p)
 		return
 	}

@@ -146,6 +146,17 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 	// parameter blocks every held limit would read "none"
 	s.groupParams(held.Groups)
 	dropHeldPV(req.Groups, held.Groups)
+	power, err := s.schedulePower()
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	if power != nil {
+		if p := overSchedulePower(req.Groups, held.Groups, power.MaxW); p != nil {
+			writeProblem(w, http.StatusBadRequest, *p)
+			return
+		}
+	}
 	params, readBack, p := validateSchedule(req)
 	if p == nil {
 		p = checkRevision(req)
@@ -601,6 +612,38 @@ func dropHeldPV(groups []scheduleGroupReq, held []ScheduleGroup) {
 			g.PV = nil
 		}
 	}
+}
+
+// overSchedulePower refuses an enabled group above the inverter's maximum
+// power, unless it stands as the inverter holds it: a client sends the
+// whole table, and an owner's group must not block every other edit.
+func overSchedulePower(groups []scheduleGroupReq, held []ScheduleGroup, maxW int) *problem {
+	for i, g := range groups {
+		if !g.Enabled || g.FdPwrW <= maxW || i < len(held) && g.sameAs(held[i]) {
+			continue
+		}
+		return badFieldPtr(fmt.Sprintf("groups[%d].fd_pwr_w", i), overPowerText(maxW))
+	}
+	return nil
+}
+
+func overPowerText(maxW int) string {
+	return fmt.Sprintf("must be in 0..%d (the most this inverter accepts)", maxW)
+}
+
+// sameAs reports whether g asks for the group as it is held (an absent
+// field keeps what is held).
+func (g scheduleGroupReq) sameAs(held ScheduleGroup) bool {
+	return g.Enabled == held.Enabled && g.Start == held.Start && g.End == held.End && g.WorkMode == held.WorkMode &&
+		g.MaxSocPct == held.MaxSocPct && g.MinSocOnGridPct == held.MinSocOnGridPct &&
+		g.FdSocPct == held.FdSocPct && g.FdPwrW == held.FdPwrW &&
+		keeps(g.ImportLimitW, held.ImportLimitW) && keeps(g.ExportLimitW, held.ExportLimitW) &&
+		keeps(g.AfterCutoff, held.AfterCutoff) && keeps(g.PV, held.PV)
+}
+
+// keeps reports whether an optional field leaves the held value alone.
+func keeps[T comparable](sent, held *T) bool {
+	return sent == nil || held != nil && *sent == *held
 }
 
 // isForceMode: the modes with an after-cutoff action and a from-PV flag.

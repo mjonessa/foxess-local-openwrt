@@ -240,6 +240,34 @@ identity or home.
 - Regex scrubbing: rejected. A binary-protocol identifier that the regex
   misses leaks silently. The codec-plus-scan approach fails closed.
 
+### D-040: The most schedule power an inverter accepts is reported, never guessed
+**Context** (foxess-control's request, 2026-12-30): `PUT /schedule` takes
+`fd_pwr_w` 0..10500 on every model, the KH10 installer schema's range. A
+client could not tell what the connected inverter accepts. A guess from
+the rated power is too high (a refusal, perhaps with part of the table
+written) or too low (sessions below what the inverter can do).
+**Decision**:
+- `identity.schedule_power` in `GET /state`: `max_w` and its `source`.
+  Without a confirmed value it is absent, not 10500: a client could not
+  tell a default from a limit.
+- **Source `model`**: a table by model string (`internal/identity`), only
+  the KH10 so far (the installer schema's range; 10500 W written by the
+  app and held, profile §5). More come from the `fdpwr` maximum the cloud
+  gives in the `properties` of `/op/v3/device/scheduler/get`. By model,
+  not firmware: it is what the hardware is sold to do.
+- `device` and `installer` are reserved in the spec: no register for it is
+  known, and a setting waits until somebody needs one.
+- **Enforced** in the API where known, for `PUT /schedule` and `PUT
+  /schedule/override`, before anything is sent. A schedule group
+  unchanged from the stored table passes: clients send the whole table,
+  and an owner's group above the maximum would block every other edit.
+  The gateway keeps its own bound of 10500 W for every model (C-003).
+**Rejected**: reducing it by the power limit, export limit or SoC: those
+move, and the inverter applies them itself.
+**Traces**: `internal/identity::TestSchedulePowerW`;
+`internal/api::TestSchedulePower`, `TestSchedulePowerEnforced`,
+`TestSchedulePowerUnknown`, `TestOverSchedulePower`.
+
 ### D-026: Reading quirks are display-only switches, off until seen in the field
 
 **Decision** (owner, 2026-11-19): a behaviour seen on one installation

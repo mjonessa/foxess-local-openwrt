@@ -47,6 +47,19 @@ func TestFromSnapshots(t *testing.T) {
 	}
 }
 
+// TestSchedulePowerW: only a model with a confirmed value has one: not a
+// similar name, nor an inverter not identified yet.
+func TestSchedulePowerW(t *testing.T) {
+	if w, ok := SchedulePowerW(refModel); !ok || w != 10500 {
+		t.Errorf("KH10: %d %v, want 10500", w, ok)
+	}
+	for _, m := range []string{"", "KH", "KH8", "KH10.5", "kh10"} {
+		if w, ok := SchedulePowerW(m); ok || w != 0 {
+			t.Errorf("%q: %d %v, want none", m, w, ok)
+		}
+	}
+}
+
 // TestModelFromRegisters: holding 30000 ×15, decoded the foxess_modbus
 // way — one ASCII char per register (high byte 0) or two (high byte
 // first), stopping at the first non-printable, spaces trimmed.

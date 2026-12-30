@@ -458,7 +458,11 @@ paths:
         10..100, its min SoC on grid outside 0..100, or `fd_pwr_w` outside
         0..10500 -> `400 invalid_value` (the installer's ranges; below 10
         the inverter judges min SoC on grid, and a value it refuses is
-        `502 command_failed` with `inverter_exception`). A disabled group's values are not checked: it
+        `502 command_failed` with `inverter_exception`). Where
+        `identity.schedule_power` gives the inverter's own maximum, an
+        enabled group's `fd_pwr_w` above it is `400 invalid_value` too,
+        unless the group is unchanged from the table the inverter holds.
+        A disabled group's values are not checked: it
         is written the way the cloud writes an unused group (00:00-00:00,
         self-use, max/min SoC 100/10, fd SoC 10, fd power 0), and the
         read-back shows that. The gateway replicates the device's full read-modify-write
@@ -2576,6 +2580,29 @@ components:
             three firmware versions), e.g. `kh10-fw1.73`; null for any other
             model or firmware. Only a verified profile's register meanings
             are proven by captured cloud writes.
+        schedule_power:
+          $ref: '#/components/schemas/SchedulePower'
+    SchedulePower:
+      type: object
+      description: >-
+        The highest `fd_pwr_w` this inverter accepts in a schedule group.
+        Absent while unknown: the inverter is not identified yet, or no
+        value is confirmed for its model. A fixed property of the device:
+        its rated power can differ, and the current power limit, export
+        limit, temperature or SoC do not change it.
+      required: [max_w, source]
+      properties:
+        max_w:
+          type: integer
+          minimum: 1
+          description: Watts.
+        source:
+          type: string
+          enum: [device, model, installer]
+          description: >-
+            Read from the inverter, from the table of known models, or set
+            by the installer. Always `model` so far; the others are
+            reserved.
     WriteOverride:
       type: object
       required: [granted, device, grant]
@@ -2981,7 +3008,10 @@ components:
           type: integer
           minimum: 0
           maximum: 10500
-          description: The force window's power (W). Force modes only (required there).
+          description: >-
+            The force window's power (W). Force modes only (required
+            there). At most `identity.schedule_power.max_w` where that is
+            known.
         export_limit_w:
           type: integer
           minimum: 0
@@ -3115,7 +3145,9 @@ components:
           description: >-
             Force-charge/force-discharge power limit, watts. On a force-charge
             group, 0 means no charging from the grid (the FoxESS app's "charge
-            from grid" off writes 0; on writes the power back).
+            from grid" off writes 0; on writes the power back). The
+            inverter's own maximum, where known, is
+            `identity.schedule_power.max_w`.
         default:
           type: boolean
           readOnly: true

@@ -186,6 +186,11 @@ the answer is `409 schedule_changed` and nothing is written, instead of
 undoing that change. Read it again and redo yours. Without `revision`
 the last writer wins. The spec documents every field.
 
+`/state`'s `identity.schedule_power.max_w` is the highest `fd_pwr_w` your
+inverter accepts; a higher one is refused with `400 invalid_value`. It is
+absent for a model whose maximum is not confirmed yet (so far only the
+KH10's is).
+
 ## 4. Notifications into Home Assistant
 
 The app can send its alerts to a Home Assistant **webhook trigger**: the

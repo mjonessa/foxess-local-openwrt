@@ -168,6 +168,22 @@ var verified = []Profile{{
 	},
 }}
 
+// schedulePowerW is the highest force charge / discharge power, W, each
+// model accepts in a schedule group (D-040). Confirmed values only: the
+// maximum the FoxESS cloud gives for the model's schedule, not its rated
+// power (an H1-5.0 has declared 10500 W).
+var schedulePowerW = map[string]int{
+	// the installer schema's range, and written and held (profile §5)
+	"KH10": 10500, //nolint:mnd // the value the table is for
+}
+
+// SchedulePowerW is the highest schedule power model accepts; false when
+// it is not known.
+func SchedulePowerW(model string) (int, bool) {
+	w, ok := schedulePowerW[model]
+	return w, ok
+}
+
 // MatchVerified returns the verified profile for an exact model and
 // firmware match.
 func MatchVerified(model string, fw Firmware) (Profile, bool) {
