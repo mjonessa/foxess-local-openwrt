@@ -166,6 +166,102 @@ table as last polled, up to 5 minutes old.
 `TestScheduleRevisionNotQueued`, `TestConflictKeepsNewerRegisters`,
 `TestSectionsOf`; `cmd/foxess-local::TestGwObsReadsPublishNothing`.
 
+### D-041: Schedule profiles — a named schedule, applied by name
+**Status**: designed (2026-12-30), not built.
+**Context** (owner, 2026-12-30): switching between a cautious schedule and
+a bolder one (a holiday, say) means remembering every window's details. An
+automation can already send a whole table, but then the windows live in its
+code: nobody can try them in the web UI first, or adjust them without
+editing the automation. Users who manage their windows from Home Assistant
+do not need this, and nothing changes for them.
+**Decision**:
+- **A profile is a named copy of the 8 groups**, each in its own slot (the
+  order decides which window runs). It is kept in the store (`settings` key
+  `schedule_profiles`), so a backup has it. It holds the schedule only, not
+  the base work mode, which runs wherever no window does.
+- **The id is fixed when the profile is created** (made from its name), and
+  a rename changes only the name: automations use the id. Names are unique,
+  whatever their case. At most 20 profiles are kept.
+- **Every window in use says everything.** An absent field of `PUT
+  /schedule` keeps what the inverter holds; in a profile it would let the
+  last profile's setting into the next one. So a save is refused unless
+  each enabled group has its import and export limit and, for a force
+  window, its after-cutoff action and from-PV flag. In the web UI a cleared
+  export limit is none (100000), as today; an empty import limit has to be
+  filled in. Limits are kept as the number, 99999 and 100000 included.
+  Three exceptions:
+  - a from-PV flag on a window that is not a force window is dropped, as
+    `GET /state` shows one there but no write can set it;
+  - groups 6–8, whose parameter blocks an inverter may refuse: a limit or
+    flag that cannot be read is left out, and applying leaves it alone;
+  - a group that is off is stored as an unused one, and applying leaves its
+    parameter block alone. No window uses it.
+- **`vpp-discharge` is refused**: foxess-local keeps that mode where the
+  inverter holds it and never creates it.
+- **Otherwise a profile is checked as `PUT /schedule` is**, when it is saved
+  and again when it is applied: the inverter may have changed in between.
+- **Defining one never writes to the inverter.** Updating the profile that
+  is running changes nothing until it is applied again.
+- **An override is left out.** A profile made from the current schedule has
+  the override's group (D-029) as off. The API does it for the window of the
+  running override, so a client may send back what `GET /state` shows. The
+  web UI also marks that group when it fills the form, so it is left out
+  even if the override has ended since.
+- **Applying replaces the whole table** and turns the scheduler on, as one
+  `schedule` write through the gateway (C-003): the same write checks
+  (C-008), budget and audit, which names the profile. A profile the inverter
+  already holds is not written and costs no budget, so asking again is safe.
+- **Refused while an override runs**: `409 override_active` with the time it
+  ends (`until`), whoever holds it. The caller tries again after that, or
+  ends the override first.
+- **Never queued.** Applying always names the revision of the table it
+  replaces (D-039), since a schedule write without one is queued when the
+  session is lost. No revision (the table has not been read whole, as after
+  a restart) is `503 schedule_unknown`; no session is `503
+  inverter_offline`. When the table has changed it is read and tried once
+  more, then `409 schedule_changed`. In all of these nothing is written.
+- **A write that stops part-way** is reported as any schedule write's
+  (`applied: partial`, or `unknown` without a read-back). Applying again
+  completes it.
+- **What runs is worked out, never stored.** `GET /state` has
+  `schedule_profile` (id and name): the profile whose windows the inverter
+  holds, the override's group left out. It is `null` when none matches, the
+  scheduler is off or the table is not known. The cloud, the panel and other
+  clients all change the table, so a stored "active" flag would lie.
+
+| Request | Role | |
+|---|---|---|
+| `GET /schedule/profiles` | as `GET /state` | every profile, whole |
+| `POST /schedule/profiles` | standard | create; answers with the id |
+| `PUT /schedule/profiles/{id}` | standard | replace its name and windows |
+| `DELETE /schedule/profiles/{id}` | standard | the inverter keeps its schedule |
+| `POST /schedule/profiles/{id}/apply` | standard | write it to the inverter |
+
+**Web UI** (the Schedule page):
+- *Save as profile* stores the form as it is, saved to the inverter or not.
+- *Edit* fills the form from a profile, as unsaved changes, and says which
+  profile is being edited. *Update profile* stores it; *Save schedule*
+  writes the form to the inverter, to try it.
+- *Apply* lists what would change and asks first. It is off while the form
+  has unsaved changes.
+- *Rename* and *Delete*. The id is shown, for automations.
+
+**Home Assistant**: a `rest_command`. `docs/home-assistant.md` gets the
+recipe with the feature: retry until the answer is `200`, and a `timeout`
+above the 30 s a write may take (Home Assistant's default is 10 s).
+**Priority served**: P-004.
+**Trades against**: P-005.
+**Rejected**:
+- ending a running override to apply a profile: a holiday toggle would cut
+  a price-spike discharge short;
+- queueing an apply, or holding it until the override ends: it would land
+  after its caller gave up (as D-029);
+- profiles that hold only some windows or fields: windows may not cross and
+  their order decides which runs, so what a merge does depends on what was
+  there before.
+**Left out of the first version**: switching at a time or date; MCP tools;
+a profile selector in foxess-control.
+
 ### D-030: Notices from automations, and a kept list of every notice
 **Context** (owner, 2026-11-21): a sidecar should tell the owner what it
 did (a discharge started, ended, or was refused) through the same
