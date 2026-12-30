@@ -642,6 +642,14 @@ dl.kv {
 /* three buttons beside the name leave it no room on a phone */
 #profiles .item { flex-wrap: wrap; }
 #profiles .item-main { flex: 1 1 12rem; }
+/* the name field: label above the input, not beside it (the input covers the text) */
+#profiles label, #profile-edit label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
 #profile-edit { margin-bottom: 1rem; }
 #profile-edit p:last-child { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 
