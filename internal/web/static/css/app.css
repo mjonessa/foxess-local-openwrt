@@ -636,6 +636,15 @@ dl.kv {
 
 /* ---- dialogs ---- */
 
+/* a profile's changes, a line per group */
+#confirm-body { white-space: pre-line; }
+#profiles { margin-top: 1rem; }
+/* three buttons beside the name leave it no room on a phone */
+#profiles .item { flex-wrap: wrap; }
+#profiles .item-main { flex: 1 1 12rem; }
+#profile-edit { margin-bottom: 1rem; }
+#profile-edit p:last-child { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+
 .dlg {
   border: 1px solid var(--line);
   border-radius: 10px;

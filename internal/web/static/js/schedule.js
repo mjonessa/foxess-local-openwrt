@@ -3,6 +3,8 @@ import { FORCE_MODES } from "./constants.js";
 import { $, API, S, SCHED_MODES, esc, feed } from "./core.js";
 import { loadState, pageHead, writable, writeNote } from "./dashboard.js";
 import { locale, tr } from "./i18n.js";
+import { windowKey } from "./profileform.js";
+import { loadProfiles, profileEditBar, profilesPanel } from "./profiles.js";
 
 export const SCHED_TEXT = {
   "self-use": tr("Self-use"), "feed-in": tr("Feed-in first"), "backup": tr("Backup"), "peak-shaving": tr("Peak shaving"),
@@ -39,7 +41,7 @@ function schedTimeline(groups, master) {
 
 // fmtLimitW: a window's grid limit, compact ("35 kW"; ≥ 99 999 W reads
 // as no limit — the cloud's 99999 / 100000 defaults)
-function fmtLimitW(w) {
+export function fmtLimitW(w) {
   if (w == null) return "—";
   if (w >= 99999) return tr("no limit");
   return (w / 1000).toLocaleString(locale(), { maximumFractionDigits: 1 }) + " kW";
@@ -64,11 +66,12 @@ function schedDetail(g, chg) {
 
 // schedDefault: the default group (the cloud's "remaining time" mode) —
 // what runs outside every window: its mode and SoC limits, the time is
-// always the whole day.
+// always the whole day. Its limits have no fields: they are kept here for
+// a profile, which says everything (scheduleBody).
 function schedDefault(g) {
   const i = g.index;
   const modes = SCHED_MODES.filter((m) => !FORCE_MODES.includes(m));
-  return `<article class="panel default-mode" data-group="${i}">
+  return `<article class="panel default-mode" data-group="${i}" data-exp="${g.export_limit_w ?? ""}" data-imp="${g.import_limit_w ?? ""}">
     <input type="checkbox" name="g${i}-enabled" checked hidden>
     <input type="hidden" name="g${i}-start" value="00:00"><input type="hidden" name="g${i}-end" value="23:59">
     <input type="hidden" name="g${i}-fdsoc" value="${g.fd_soc_pct}"><input type="hidden" name="g${i}-fdpwr" value="${g.fd_pwr_w}">
@@ -88,7 +91,7 @@ function schedDefault(g) {
 // shown (owner, 2026-11-21). An off group with nothing after it is
 // unused: kept in the form (the save sends all eight), hidden until "Add
 // a window" brings it up.
-function schedGroup(g, gap) {
+function schedGroup(g, gap, override) {
   const i = g.index;
   const on = g.enabled;
   const dis = on ? "" : " disabled";
@@ -109,7 +112,7 @@ function schedGroup(g, gap) {
   const summary = on
     ? `${esc(SCHED_TEXT[g.work_mode] ?? g.work_mode)} · <span class="num">${esc(g.start)}–${esc(g.end)}</span>${imited ? ` · ${esc(tr("import {w}", { w: fmtLimitW(g.import_limit_w) }))}` : ""}${limited ? ` · ${esc(tr("export {w}", { w: fmtLimitW(g.export_limit_w) }))}` : ""}`
     : `<span class="muted">${esc(gap ? tr("off · free for an override") : tr("off"))}</span>`;
-  return `<div class="group k-${schedKind(g.work_mode)}${on ? " on" : ""}" data-group="${i}"${on || gap ? "" : " data-unused hidden"}>
+  return `<div class="group k-${schedKind(g.work_mode)}${on ? " on" : ""}" data-group="${i}"${on || gap ? "" : " data-unused hidden"}${g.export_limit_w == null ? " data-unread" : ""}${override ? ` data-override="${esc(windowKey(g))}"` : ""}>
     <input type="checkbox" switch name="g${i}-enabled" ${on ? "checked" : ""} aria-label="${esc(tr("Group {n} enabled", { n: i }))}">
     <details>
       <summary><span class="g-title">${esc(tr("Group {n}", { n: i }))}</span><span class="g-sum">${summary}</span></summary>
@@ -144,7 +147,12 @@ function schedGroup(g, gap) {
 
 export async function renderSchedule() {
   if (!(await loadState())) return null;
-  const sch = S.state.schedule;
+  const list = await loadProfiles();
+  // a profile being edited fills the form; the revision stays the
+  // inverter's, for a save there
+  const ed = S.profileEdit;
+  const sch = ed ? { ...S.state.schedule, enabled: true, groups: ed.groups } : S.state.schedule;
+  const ov = !ed && S.state.schedule_override?.active ? S.state.schedule_override.group : 0;
   const groups = [];
   for (let i = 1; i <= 8; i++) {
     groups.push((sch?.groups ?? []).find((x) => x.index === i) ??
@@ -162,7 +170,8 @@ export async function renderSchedule() {
   ${pageHead(tr("Schedule"), esc(def
     ? tr("Daily time windows, and the default mode that runs outside them.")
     : tr("Daily time windows. Outside them the inverter follows its work mode.")))}
-  <form id="schedule-form" data-cmd="schedule" data-revision="${esc(sch?.revision ?? "")}" hx-put="${API}/schedule" hx-encoding="json" hx-swap="none">
+  ${profileEditBar()}
+  <form id="schedule-form" data-cmd="schedule"${ed ? " data-whole" : ""} data-revision="${esc(sch?.revision ?? "")}" hx-put="${API}/schedule" hx-encoding="json" hx-swap="none">
     <article class="panel">
       <label class="row"><input id="sched-enabled" name="enabled" type="checkbox" switch ${sch?.enabled ? "checked" : ""}> <strong>${esc(tr("Scheduler"))}</strong> <span class="muted small">${esc(sch?.enabled ? tr("on") : tr("off — the schedule below is ignored"))}</span></label>
       ${schedTimeline(groups, sch?.enabled)}
@@ -170,17 +179,18 @@ export async function renderSchedule() {
     </article>
     ${def ? `<div class="groups${sch?.enabled ? "" : " master-off"}">${schedDefault(def)}</div>` : ""}
     <h3 class="sub-head">${esc(tr("Windows"))}</h3>
-    <div class="groups${sch?.enabled ? "" : " master-off"}">${windows.map((g) => schedGroup(g, gap(g))).join("")}
+    <div class="groups${sch?.enabled ? "" : " master-off"}">${windows.map((g) => schedGroup(g, gap(g), g.index === ov)).join("")}
       ${shown ? "" : `<p class="muted small" id="sched-none">${esc(def ? tr("No windows: the default mode runs all day.") : tr("No windows: the work mode runs all day."))}</p>`}
     </div>
     <button type="button" class="ghost" data-action="sched-add" ${spare ? "" : "disabled"}>${esc(tr("Add a window"))}</button>
     <p class="muted small">${esc(tr("Windows may nest (a narrow window inside a long one) or touch, but not partly overlap. End must be after start."))}</p>
     ${writeNote("schedule")}
     <div class="savebar">
-      <span id="sched-dirty" class="muted small">${esc(tr("No changes"))}</span>
+      <span id="sched-dirty" class="muted small${ed ? " warn" : ""}">${esc(ed ? tr("Unsaved changes") : tr("No changes"))}</span>
       <button type="button" class="ghost" data-action="sched-reset">${esc(tr("Reset"))}</button>
       <button data-cmd="schedule" type="submit" class="cmd" ${ok ? "" : "disabled"}>${esc(tr("Save schedule"))}</button>
     </div>
-  </form>`;
+  </form>
+  ${profilesPanel(list, ok)}`;
 }
 

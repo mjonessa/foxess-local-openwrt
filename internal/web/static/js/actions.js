@@ -5,6 +5,7 @@ import { $, BODY_SPECS, S, authed, byId, dashOnly, esc, gate, lastToken, loginSu
 import { RANGES, download, exportCSV, exportJSON, fetchAuditPage, fetchMessagesPage, histData, renderHistTable, renderHistory, startAvgTimer } from "./dashboard.js";
 import { hooks } from "./hooks.js";
 import { setLang, tr } from "./i18n.js";
+import { lockApply, profileAction } from "./profiles.js";
 import { schedKind } from "./schedule.js";
 import { bundleDownload, notifySave, notifyTest, quirkSave, reportDownload, tuningSave, updateChoicesSave } from "./settings.js";
 import { scanStart, setupAction } from "./setup.js";
@@ -43,7 +44,10 @@ function schedAdd() {
   if (!f.querySelector(".group[data-unused][hidden]")) f.querySelector('[data-action="sched-add"]').disabled = true;
 }
 
-export function scheduleBody(f) {
+// whole: for a profile, every setting as the form shows it — an absent one
+// would keep what the last schedule left on the inverter. The settings the
+// inverter has not reported (data-unread) stay out unless typed.
+export function scheduleBody(f, whole = f?.dataset.whole != null) {
   if (!f) return { enabled: false, groups: [] };
   const groups = [];
   for (let i = 1; i <= 8; i++) {
@@ -60,13 +64,16 @@ export function scheduleBody(f) {
     if (enabled && exp) {
       const held = exp.dataset.held === "" ? null : Number(exp.dataset.held);
       if (exp.value.trim() !== "") exportLimit = iv(exp);
-      else if (held != null && held < 99999) exportLimit = 100000;
+      else if (held != null && (whole || held < 99999)) exportLimit = 100000;
     }
     // the window's import limit: as typed (0 is a real value); empty
     // keeps what the inverter holds (absent from the request)
     let importLimit;
     const imp = q("imp");
     if (enabled && imp && imp.value.trim() !== "") importLimit = iv(imp);
+    const base = whole ? f.querySelector(`.default-mode[data-group="${i}"]`)?.dataset : null;
+    if (base?.exp) exportLimit = Number(base.exp);
+    if (base?.imp) importLimit = Number(base.imp);
     // a force window's after-cutoff action and from-PV flag: sent when
     // the inverter's held value is known (the cloud pushes the full
     // table), otherwise only once the control moved away from its
@@ -79,11 +86,12 @@ export function scheduleBody(f) {
     let afterCutoff, pv;
     if (enabled && forceRow && afterSel) {
       const held = afterSel.dataset.held;
-      if (held !== "" || afterSel.value !== afterSel.dataset.init) afterCutoff = afterSel.value;
+      if (whole || held !== "" || afterSel.value !== afterSel.dataset.init) afterCutoff = afterSel.value;
     }
     if (enabled && forceRow && pvBox) {
       const held = pvBox.dataset.held;
-      if (held !== "" || (pvBox.checked ? "1" : "0") !== pvBox.dataset.init) pv = pvBox.checked;
+      const known = whole && f.querySelector(`.group[data-group="${i}"]`)?.dataset.unread == null;
+      if (known || held !== "" || (pvBox.checked ? "1" : "0") !== pvBox.dataset.init) pv = pvBox.checked;
     }
     groups.push({
       index: i,
@@ -171,7 +179,15 @@ document.addEventListener("click", async (e) => {
       schedAdd();
       break;
     case "sched-reset":
+      S.profileEdit = null;
       hooks.render();
+      break;
+    case "profile-save":
+    case "profile-update":
+    case "profile-edit":
+    case "profile-apply":
+    case "profile-delete":
+      profileAction(t.dataset.action, t.dataset.id);
       break;
     case "bundle-download":
       bundleDownload();
@@ -288,6 +304,7 @@ document.addEventListener("change", (e) => {
   if (!f || !f.contains(e.target)) return;
   const dirty = byId("sched-dirty");
   if (dirty) { dirty.textContent = tr("Unsaved changes"); dirty.classList.add("warn"); }
+  lockApply();
   if (e.target.id === "sched-enabled") {
     f.querySelector(".groups")?.classList.toggle("master-off", !e.target.checked);
     return;

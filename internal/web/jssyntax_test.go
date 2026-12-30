@@ -78,6 +78,16 @@ func TestFeedView(t *testing.T) {
 	}
 }
 
+// TestProfileForm runs the schedule profiles' helper tests
+// (testdata/profileform.test.mjs) under node's test runner.
+func TestProfileForm(t *testing.T) {
+	node := nodeOrFail(t)
+	//nolint:gosec // G204: node on this package's own test file
+	if out, err := exec.Command(node, "--test", "testdata/profileform.test.mjs").CombinedOutput(); err != nil {
+		t.Fatalf("profileform tests:\n%s", out)
+	}
+}
+
 // TestModules runs the module-graph smoke test (testdata/modules.test.mjs).
 func TestModules(t *testing.T) {
 	node := nodeOrFail(t)
