@@ -17,7 +17,7 @@ const (
 	jsonFieldCount = "count"
 )
 
-// TestPostRegistersRead: the installer probe reads a register block
+// TestPostRegistersRead: the register probe reads a register block
 // through the gateway (fn04 here) and returns the device's values in
 // address order — the live-value decode's instrument.
 func TestPostRegistersRead(t *testing.T) {
@@ -50,12 +50,22 @@ func TestPostRegistersRead(t *testing.T) {
 	}
 }
 
-// TestPostRegistersReadInstallerOnly: the probe reaches arbitrary
-// registers on the live device — installer role only.
-func TestPostRegistersReadInstallerOnly(t *testing.T) {
+// TestPostRegistersReadRoles: an expert token reads any register; a
+// standard one is refused, and so is a request without a token even
+// with every page public. A refused read never reaches the inverter.
+func TestPostRegistersReadRoles(t *testing.T) {
 	h := newHarness(t)
-	rr := h.do(t, httpPost, "/api/v1/registers/read", RoleExpert, map[string]int{"fn": 3, jsonFieldAddr: 31000, jsonFieldCount: 1})
-	checkProblem(t, rr, http.StatusForbidden, "insufficient_role")
+	h.srv.info.PublicReadOnly = true
+	h.srv.info.PublicAllPages = true
+	body := map[string]int{"fn": 3, jsonFieldAddr: 31000, jsonFieldCount: 1}
+	checkProblem(t, h.do(t, httpPost, "/api/v1/registers/read", "", body), http.StatusUnauthorized, "unauthorized")
+	checkProblem(t, h.do(t, httpPost, "/api/v1/registers/read", RoleStandard, body), http.StatusForbidden, "insufficient_role")
+	if n := len(h.inv.injected()); n != 0 {
+		t.Fatalf("refused reads injected %d frames", n)
+	}
+	if rr := h.do(t, httpPost, "/api/v1/registers/read", RoleExpert, body); rr.Code != http.StatusOK {
+		t.Fatalf("expert: got %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
 }
 
 // TestPostRegistersReadInvalid: the gateway's read validation surfaces
@@ -104,7 +114,7 @@ func TestCommandBehindPollSucceeds(t *testing.T) {
 	}
 }
 
-// TestReadRegistersNotStored: an installer's probe answers its caller and
+// TestReadRegistersNotStored: a register probe answers its caller and
 // changes nothing else. Input registers (fn 4) share their numbers with
 // the settings' holding registers, but not their meaning.
 func TestReadRegistersNotStored(t *testing.T) {

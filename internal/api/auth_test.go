@@ -28,7 +28,7 @@ var roleOps = []roleOp{
 	{httpPut, "/api/v1/schedule", RoleStandard},
 	{httpPut, "/api/v1/meter-compensation", RoleExpert},
 	{httpPut, "/api/v1/limits", RoleInstaller},
-	{httpPost, "/api/v1/registers/read", RoleInstaller},
+	{httpPost, "/api/v1/registers/read", RoleExpert}, // reads any register, writes none (owner, 2026-12-30)
 	{httpGet, pathForwardMode, RoleReadOnly},
 	{httpPut, pathForwardMode, RoleInstaller},
 	{httpGet, "/api/v1/audit", RoleReadOnly},

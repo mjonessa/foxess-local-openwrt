@@ -38,7 +38,7 @@ const (
 	// KindSchedule replaces the 8-group table (read-modify-write push).
 	KindSchedule CommandKind = "schedule"
 	// KindRead reads a register block (fn03 holding / fn04 input) and
-	// writes nothing — the live-value poller and the installer probe.
+	// writes nothing — the live-value poller and the register probe.
 	KindRead CommandKind = "read"
 )
 

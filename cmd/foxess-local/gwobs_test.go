@@ -10,9 +10,9 @@ import (
 )
 
 // TestGwObsReadsPublishNothing: reads change no configuration — an
-// acked read (poll or installer probe) publishes no config event, and a
+// acked read (poll or register probe) publishes no config event, and a
 // failed poll raises no system alert (the poller retries next tick; an
-// outage must not storm the event feed). A failed installer probe still
+// outage must not storm the event feed). A failed register probe still
 // alerts.
 func TestGwObsReadsPublishNothing(t *testing.T) {
 	h := &handle{bus: api.NewBus()}

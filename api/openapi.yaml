@@ -19,7 +19,7 @@ info:
 
     - **read-only** — the everyday reads, including the event stream.
     - **standard** — battery management: work mode, scheduler.
-    - **expert** — + meter compensation, tuning, the raw message log.
+    - **expert** — + meter compensation, tuning, the raw message log, register reads.
     - **installer** — + power limits, forward mode, maintenance window,
       token management.
 
@@ -981,14 +981,14 @@ paths:
     post:
       tags: [Commands]
       operationId: readRegisters
-      summary: Read a raw Modbus register block (installer probe)
+      summary: Read a raw Modbus register block (expert probe)
       description: |
         Reads one block through the command gateway — fn 3 (holding) or
         4 (input), 1..125 registers — and returns the device's values in
         address order. Writes nothing. An unsupported register answers
         with a Modbus exception, reported as 502 command_failed with the
         exception code in the detail. Audited like every command.
-      x-required-role: installer
+      x-required-role: expert
       x-full-read-only: true
       requestBody:
         required: true

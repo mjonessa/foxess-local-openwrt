@@ -41,6 +41,9 @@ version; anything else bumps the patch version.
 
 ### Changed
 
+- `POST /api/v1/registers/read` now needs an expert token (was
+  installer). It still writes nothing, and a `full-read-only` token
+  still reads. `tools/probe-registers.sh` takes an expert token.
 - New installs need a token to read anything (`[access]
   public_read_only = false`). Existing installs keep their setting.
 - The inverter's serial number needs a token, on the API and on the

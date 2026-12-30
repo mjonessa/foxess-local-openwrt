@@ -163,7 +163,7 @@ sync with `docs/recon/protocol-profile.md` §5 when a register is decoded. The c
 it from source.
 
 `tools/probe-registers.sh` reads register blocks through
-`POST /api/v1/registers/read` (installer token).
+`POST /api/v1/registers/read` (expert token).
 
 `tools/socreplay` replays a database's telemetry and snap61 snapshots
 through the SoC estimate (`internal/socest`): invariant checks, the

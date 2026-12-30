@@ -264,7 +264,7 @@ func New(st *store.Store, gw *gateway.Gateway, maint MaintenanceState, tok *Toke
 	s.handle(mux, "GET /api/v1/history", s.protectDashboard(s.handleHistory))
 	s.handle(mux, "GET /api/v1/power/average", s.protectDashboard(s.handlePowerAverage))
 	s.commandRoutes(mux)
-	s.handle(mux, "POST /api/v1/registers/read", s.protectRead(RoleInstaller, s.handleRegistersRead))
+	s.handle(mux, "POST /api/v1/registers/read", s.protectRead(RoleExpert, s.handleRegistersRead))
 	s.handle(mux, "GET /api/v1/forward-mode", s.protectDashboard(s.handleGetForwardMode))
 	s.handle(mux, "PUT /api/v1/forward-mode", s.protect(RoleInstaller, s.handlePutForwardMode))
 	s.handle(mux, "GET /api/v1/audit", s.protect(RoleReadOnly, s.handleAudit))
