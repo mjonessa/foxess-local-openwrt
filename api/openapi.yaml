@@ -3390,6 +3390,9 @@ components:
           description: Made from the name when the profile was created; a rename keeps it.
         name:
           type: string
+        description:
+          type: string
+          description: The owner's notes on the profile; absent when none were given. Never part of the schedule.
         groups:
           type: array
           minItems: 8
@@ -3407,6 +3410,10 @@ components:
           type: string
           minLength: 1
           maxLength: 40
+        description:
+          type: string
+          maxLength: 500
+          description: Notes on the profile; omitted clears them.
         groups:
           type: array
           minItems: 8

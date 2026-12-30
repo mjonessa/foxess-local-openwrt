@@ -40,7 +40,9 @@ version; anything else bumps the patch version.
   /schedule/profiles/{id}/apply`). Saving or changing a profile never
   writes to the inverter; applying one replaces the whole schedule.
   docs/home-assistant.md has an example. `GET /state` names the profile
-  the inverter holds (`schedule_profile`).
+  the inverter holds (`schedule_profile`). Editing a profile opens a
+  page of its own, with a description field, and saves and applies in
+  one step. See D-041.
 - `GET /state` says the highest power the inverter accepts in a schedule
   window (`identity.schedule_power`), so far for the KH10. A higher one
   is refused before anything is written.

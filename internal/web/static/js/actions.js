@@ -47,7 +47,7 @@ function schedAdd() {
 // whole: for a profile, every setting as the form shows it — an absent one
 // would keep what the last schedule left on the inverter. The settings the
 // inverter has not reported (data-unread) stay out unless typed.
-export function scheduleBody(f, whole = f?.dataset.whole != null) {
+export function scheduleBody(f, whole = false) {
   if (!f) return { enabled: false, groups: [] };
   const groups = [];
   for (let i = 1; i <= 8; i++) {
@@ -184,6 +184,7 @@ document.addEventListener("click", async (e) => {
       break;
     case "profile-save":
     case "profile-update":
+    case "profile-save-apply":
     case "profile-edit":
     case "profile-apply":
     case "profile-delete":
@@ -336,6 +337,9 @@ document.addEventListener("change", (e) => {
 });
 
 window.addEventListener("hashchange", () => {
+  // leaving the page ends the edit: the Schedule page never reopens as
+  // an editor, so a stale editor cannot be applied by accident
+  S.profileEdit = null;
   if (authed()) hooks.render();
 });
 

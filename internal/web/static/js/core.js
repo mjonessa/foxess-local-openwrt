@@ -82,7 +82,7 @@ export const S = {
   auditFilters: { source: "", action: "" },
   messages: { items: [], before: null, exhausted: false },
   msgFilters: { dir: "", frame: "" },
-  /** @type {{id: string, name: string, groups: any[]} | null} */
+  /** @type {{id: string, name: string, description: string, groups: any[]} | null} */
   profileEdit: null,     // the schedule profile the Schedule form edits
 };
 
@@ -577,8 +577,9 @@ document.body.addEventListener("htmx:after:request", (e) => {
         return merged;
       }),
     };
-    // tried on the inverter, not stored yet: the edit goes on
-    if (S.profileEdit && lastSchedReq) S.profileEdit = { ...S.profileEdit, groups: draftGroups(lastSchedReq.groups, S.state.schedule.groups) };
+    // an edit is over when the schedule is saved to the inverter: the
+    // Schedule page is live again, not a profile being edited
+    if (S.profileEdit) S.profileEdit = null;
     toast(tr("schedule confirmed (read-back)"));
   } else if (path === API + "/forward-mode" && body) {
     S.forwardMode = body;

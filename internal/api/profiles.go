@@ -25,8 +25,9 @@ const profilesKey = "schedule_profiles"
 
 // Profile bounds.
 const (
-	profilesMax    = 20
-	profileNameMax = 40
+	profilesMax           = 20
+	profileNameMax        = 40
+	profileDescriptionMax = 500
 	// paramGroupsSeen is how many groups' parameter blocks the cloud was
 	// seen to write; an inverter may refuse the others' (6–8).
 	paramGroupsSeen = 5
@@ -35,9 +36,10 @@ const (
 // ScheduleProfile is the spec's ScheduleProfile. A stored one is never
 // changed in place: readers share it.
 type ScheduleProfile struct {
-	ID     string             `json:"id"`
-	Name   string             `json:"name"`
-	Groups []scheduleGroupReq `json:"groups"`
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	Description string             `json:"description,omitempty"`
+	Groups      []scheduleGroupReq `json:"groups"`
 }
 
 // ProfileRef names a profile (State.schedule_profile).
@@ -50,9 +52,10 @@ type ProfileRef struct {
 // /schedule/profiles/{id}.
 type profileRequest struct {
 	// ID is taken, and ignored, so that a profile can be sent back as read.
-	ID     string             `json:"id"`
-	Name   string             `json:"name"`
-	Groups []scheduleGroupReq `json:"groups"`
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	Groups      []scheduleGroupReq `json:"groups"`
 }
 
 func (s *Server) profileRoutes(mux *http.ServeMux) {
@@ -310,7 +313,7 @@ func (s *Server) putProfile(w http.ResponseWriter, r *http.Request, tk Token, id
 	}
 	var prof ScheduleProfile
 	if p == nil {
-		prof, p, err = s.storeProfile(id, req.Name, groups)
+		prof, p, err = s.storeProfile(id, req.Name, req.Description, groups)
 	}
 	switch {
 	case errors.Is(err, errNoProfile):
@@ -335,8 +338,20 @@ func (s *Server) putProfile(w http.ResponseWriter, r *http.Request, tk Token, id
 // errNoProfile: no profile has the id.
 var errNoProfile = errors.New("no such schedule profile")
 
+// checkProfileDescription is the trimmed description, or why it is not one.
+// A replacement without it clears it: a profile is a whole definition.
+func checkProfileDescription(d string) (string, *problem) {
+	d = strings.TrimSpace(d)
+	if n := utf8.RuneCountInString(d); n > profileDescriptionMax || strings.ContainsFunc(d, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\n' && r != '\t'
+	}) {
+		return "", badFieldPtr("description", fmt.Sprintf("at most %d characters, on one line or several", profileDescriptionMax))
+	}
+	return d, nil
+}
+
 // storeProfile adds a profile (id "") or replaces the one with the id.
-func (s *Server) storeProfile(id, name string, groups []scheduleGroupReq) (ScheduleProfile, *problem, error) {
+func (s *Server) storeProfile(id, name, description string, groups []scheduleGroupReq) (ScheduleProfile, *problem, error) {
 	s.profMu.Lock()
 	defer s.profMu.Unlock()
 	list, err := s.loadProfilesLocked()
@@ -351,6 +366,9 @@ func (s *Server) storeProfile(id, name string, groups []scheduleGroupReq) (Sched
 		return ScheduleProfile{}, badFieldPtr("name", fmt.Sprintf("there are %d profiles already; delete one first", profilesMax)), nil
 	}
 	name, p := checkProfileName(name, id, list)
+	if p == nil {
+		description, p = checkProfileDescription(description)
+	}
 	if p != nil {
 		return ScheduleProfile{}, p, nil
 	}
@@ -359,7 +377,7 @@ func (s *Server) storeProfile(id, name string, groups []scheduleGroupReq) (Sched
 		id, at = profileID(name, list), len(list)
 		next = append(next, ScheduleProfile{})
 	}
-	next[at] = ScheduleProfile{ID: id, Name: name, Groups: groups}
+	next[at] = ScheduleProfile{ID: id, Name: name, Description: description, Groups: groups}
 	return next[at], nil, s.saveProfilesLocked(next)
 }
 

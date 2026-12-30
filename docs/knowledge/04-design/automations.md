@@ -175,7 +175,9 @@ editing the automation. Users who manage their windows from Home Assistant
 do not need this, and nothing changes for them.
 **Decision**:
 - **A profile is a named copy of the 8 groups**, each in its own slot (the
-  order decides which window runs). It is kept in the store (`settings` key
+  order decides which window runs), with an optional description: the
+  owner's notes, up to 500 characters, shown in the list and never written
+  to the inverter. It is kept in the store (`settings` key
   `schedule_profiles`), so a backup has it. It holds the schedule only, not
   the base work mode, which runs wherever no window does.
 - **The id is fixed when the profile is created** (made from its name), and
@@ -238,9 +240,13 @@ do not need this, and nothing changes for them.
 
 **Web UI** (the Schedule page):
 - *Save as profile* stores the form as it is, saved to the inverter or not.
-- *Edit* fills the form from a profile, as unsaved changes, and says which
-  profile is being edited. *Update profile* stores it; *Save schedule*
-  writes the form to the inverter, to try it.
+- *Edit* opens a page of its own for that profile: name, description and
+  the windows, and nothing that is not the profile's — no scheduler
+  switch, and no *Save schedule* that would write the inverter. *Save
+  profile* stores it; *Save and apply* previews what would change and,
+  confirmed, stores and applies. *Cancel* leaves it as it was. Leaving
+  the page ends the edit. A profile saved by the earlier version has no
+  description.
 - *Apply* lists what would change and asks first. It is off while the form
   has unsaved changes.
 - *Delete*; a rename is an edit of the name. The id is shown, for

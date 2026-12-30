@@ -5,7 +5,7 @@
 import { CODE_TEXT, S, apiFetch, byId, confirmDlg, editing, esc, fmtTime, problemOf, setBusy, toast } from "./core.js";
 import { hooks } from "./hooks.js";
 import { tr } from "./i18n.js";
-import { changes, draftGroups, withoutWindow } from "./profileform.js";
+import { changes, draftGroups } from "./profileform.js";
 import { SCHED_TEXT, fmtLimitW } from "./schedule.js";
 
 /** @type {any[]} */
@@ -19,16 +19,22 @@ export async function loadProfiles() {
   return profiles;
 }
 
-// profileEditBar: what is being edited, above the form.
-export function profileEditBar() {
-  const ed = S.profileEdit;
-  if (!ed) return "";
+// profileEditBar: the editor's own fields and save bar. A profile is only
+// these: name, description and the windows below. The inverter's scheduler
+// switch and work mode are not here: they are not the profile's.
+export function profileEditBar(ed, ok) {
   return `<article class="panel" id="profile-edit">
-      <p class="small">${esc(tr("Editing the profile \"{name}\". Nothing here is on the inverter until you save the schedule or apply the profile.", { name: ed.name }))}</p>
-      <div class="fields"><label>${esc(tr("Profile name"))}<input id="profile-edit-name" type="text" maxlength="40" value="${esc(ed.name)}"></label></div>
-      <p><button type="button" class="cmd" data-action="profile-update">${esc(tr("Update profile"))}</button>
-      <button type="button" class="ghost" data-action="sched-reset">${esc(tr("Stop editing"))}</button></p>
-    </article>`;
+      <div class="fields">
+        <label>${esc(tr("Profile name"))}<input id="profile-edit-name" type="text" maxlength="40" value="${esc(ed.name)}"></label>
+        <label>${esc(tr("Description"))}<textarea id="profile-edit-description" rows="3" maxlength="500">${esc(ed.description ?? "")}</textarea><span class="muted small">${esc(tr("Notes on this profile. Shown in the list, and never written to the inverter."))}</span></label>
+      </div>
+    </article>
+    <div class="savebar">
+      <span id="sched-dirty" class="muted small warn">${esc(tr("Unsaved changes"))}</span>
+      <button type="button" class="ghost" data-action="sched-reset">${esc(tr("Cancel"))}</button>
+      <button type="button" class="ghost" data-action="profile-update">${esc(tr("Save profile"))}</button>
+      <button type="button" class="cmd" data-action="profile-save-apply" ${ok ? "" : "disabled"}>${esc(tr("Save and apply"))}</button>
+    </div>`;
 }
 
 export function profilesPanel(list, ok) {
@@ -38,6 +44,7 @@ export function profilesPanel(list, ok) {
   const rows = list.map((p) => `<li class="item">
       <div class="item-main">
         <div class="item-title">${esc(p.name)}${p.id === now ? ` <span class="chip ok">${esc(tr("running"))}</span>` : ""}</div>
+        ${p.description ? `<div class="muted small profile-desc">${esc(p.description)}</div>` : ""}
         <div class="muted small">${esc(tr("id for automations: {id}", { id: p.id }))}</div>
       </div>
       <button type="button" class="ghost small-btn" data-action="profile-apply" data-id="${esc(p.id)}"${dis}>${esc(tr("Apply"))}</button>
@@ -48,16 +55,20 @@ export function profilesPanel(list, ok) {
       <h3>${esc(tr("Profiles"))}</h3>
       <p class="muted small">${esc(tr("Save the schedule under a name, and switch to it later from here or from an automation."))}</p>
       ${list.length ? `<ul class="list">${rows}</ul>` : `<p class="muted small">${esc(tr("No profiles yet."))}</p>`}
-      ${S.profileEdit ? "" : `<div class="fields"><label>${esc(tr("Profile name"))}<input id="profile-name" type="text" maxlength="40"></label></div>
-      <button type="button" class="ghost" data-action="profile-save">${esc(tr("Save as profile"))}</button>`}
+      <div class="fields">
+        <label>${esc(tr("Profile name"))}<input id="profile-name" type="text" maxlength="40"></label>
+        <label>${esc(tr("Description"))}<textarea id="profile-description" rows="3" maxlength="500"></textarea></label>
+      </div>
+      <button type="button" class="ghost" data-action="profile-save">${esc(tr("Save as profile"))}</button>
     </article>`;
 }
 
 // profileAction: the panel's buttons.
 export function profileAction(action, id) {
   switch (action) {
-    case "profile-save": return store("POST", "/schedule/profiles", byId("profile-name").value);
-    case "profile-update": return store("PUT", "/schedule/profiles/" + encodeURIComponent(S.profileEdit.id), byId("profile-edit-name").value);
+    case "profile-save": return store("POST", "/schedule/profiles", byId("profile-name")?.value ?? "", byId("profile-description")?.value ?? "");
+    case "profile-update": return store("PUT", "/schedule/profiles/" + encodeURIComponent(S.profileEdit.id), byId("profile-edit-name").value, byId("profile-edit-description").value);
+    case "profile-save-apply": return storeAndApply();
     case "profile-edit": return edit(id);
     case "profile-apply": return apply(id);
     case "profile-delete": return remove(id);
@@ -69,27 +80,20 @@ async function failed(resp) {
   toast(`${p.code ?? "error"}: ${CODE_TEXT[p.code] ? CODE_TEXT[p.code](p) : p.detail ?? p.title}`, resp.status === 409 || resp.status === 503 ? "warn" : "error");
 }
 
-// store saves the form's windows as a profile. A running override's
-// window is not the owner's: left out, even when it has ended since the
-// form was filled.
-async function store(method, path, name) {
+// store saves the form's windows as a profile. Defining one never writes
+// to the inverter; the form is filled from the profile being saved, so
+// a running override's window is not in it.
+async function store(method, path, name, description) {
   const f = byId("schedule-form");
   let { groups } = hooks.scheduleBody(f, true);
-  for (const el of f.querySelectorAll("[data-override]")) groups = withoutWindow(groups, Number(el.dataset.group), el.dataset.override);
-  const resp = await apiFetch(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, groups }) });
+  const resp = await apiFetch(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, description, groups }) });
   if (!resp.ok) return failed(resp);
   const p = await resp.json();
   toast(tr("profile saved: {name}", { name: p.name }));
   S.audit.stale = true;
-  if (method === "PUT") {
-    S.profileEdit = null;
-  } else if (byId("sched-dirty")?.classList.contains("warn")) {
-    // the form's edits are in the profile, not on the inverter: they stay
-    const l = await loadProfiles();
-    byId("profiles").outerHTML = profilesPanel(l, true);
-    lockApply();
-    return;
-  }
+  // a new profile is left in the form it came from, for another one;
+  // an edit is over, back to the Schedule page
+  if (method === "PUT") S.profileEdit = null;
   hooks.render();
 }
 
@@ -97,7 +101,7 @@ async function edit(id) {
   if (editing() && !(await confirmDlg(tr("discard your changes?"), tr("The schedule form has changes that were not saved."), tr("discard")))) return;
   const p = profiles.find((x) => x.id === id);
   if (!p) return;
-  S.profileEdit = { id, name: p.name, groups: draftGroups(p.groups, S.state.schedule?.groups) };
+  S.profileEdit = { id, name: p.name, description: p.description ?? "", groups: draftGroups(p.groups, S.state.schedule?.groups) };
   hooks.render();
   window.scrollTo(0, 0);
 }
@@ -150,12 +154,44 @@ function changeLines(groups) {
   return lines;
 }
 
+// storeAndApply: the editor's save-and-apply. The preview comes first, so
+// cancelling it stores nothing. The save and the apply then go together;
+// if the apply is refused, the profile is stored and the list still
+// offers Apply.
+async function storeAndApply() {
+  const id = S.profileEdit.id;
+  const name = byId("profile-edit-name").value;
+  const f = byId("schedule-form");
+  let groups = hooks.scheduleBody(f, true).groups;
+  const p = profiles.find((x) => x.id === id);
+  if (!p) return;
+  const lines = changeLines(groups);
+  const body = lines.length ? [tr("The whole schedule is replaced:"), ...lines].join("\n") : tr("The inverter already holds this schedule.");
+  if (!(await confirmDlg(tr("save and apply \"{name}\"?", { name }), body, tr("Save and apply")))) return;
+  const resp = await apiFetch("/schedule/profiles/" + encodeURIComponent(id), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, description: byId("profile-edit-description").value, groups }),
+  });
+  if (!resp.ok) return failed(resp);
+  const saved = await resp.json();
+  S.audit.stale = true;
+  S.profileEdit = null;
+  profiles = (await loadProfiles()) ?? [];
+  await applySend(saved.id, saved);
+}
+
 async function apply(id) {
   const p = profiles.find((x) => x.id === id);
   if (!p) return;
   const lines = changeLines(p.groups);
   const body = lines.length ? [tr("The whole schedule is replaced:"), ...lines].join("\n") : tr("The inverter already holds this schedule.");
   if (!(await confirmDlg(tr("apply \"{name}\"?", { name: p.name }), body, tr("Apply")))) return;
+  await applySend(id, p);
+}
+
+// applySend: the write itself, after the preview has been confirmed.
+async function applySend(id, p) {
   // a render would drop the page's busy state: held back until the answer
   S.cmdBusy++;
   setBusy(true);

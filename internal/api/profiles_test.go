@@ -19,9 +19,10 @@ const (
 )
 
 type profileBody struct {
-	ID     string          `json:"id"`
-	Name   string          `json:"name"`
-	Groups []scheduleGroup `json:"groups"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Groups      []scheduleGroup `json:"groups"`
 }
 
 // profileHarness is the owner's table with every group's limits and solar
@@ -203,6 +204,44 @@ func TestProfileSaysEverything(t *testing.T) {
 	checkProblem(t, h.do(t, "POST", pathProfiles, RoleStandard, body), http.StatusBadRequest, codeInvalid)
 	h.st.ForgetRegisters([]int{groupParamBase + groupParamStride*5 + gpImportHi})
 	wantStatus(t, h.do(t, "POST", pathProfiles, RoleStandard, body), http.StatusCreated)
+}
+
+// TestProfileDescription: the owner's notes are kept with the profile,
+// trimmed, line breaks and all. They are no part of the schedule: the
+// profile still runs. A replacement without them clears them.
+func TestProfileDescription(t *testing.T) {
+	const note = "Away: down to 20 %.\nBack to Normal on return."
+	h := profileHarness(t)
+	body := profileBody{Name: "Normal", Description: "  " + note + "\n", Groups: readSchedule(t, h).Groups}
+	wantStatus(t, h.do(t, "POST", pathProfiles, RoleStandard, body), http.StatusCreated)
+	stored := func() string {
+		t.Helper()
+		var list struct {
+			Items []profileBody `json:"items"`
+		}
+		decodeJSON(t, h.do(t, httpGet, pathProfiles, RoleReadOnly, nil), &list)
+		if len(list.Items) != 1 {
+			t.Fatalf("%d profiles", len(list.Items))
+		}
+		return list.Items[0].Description
+	}
+	if got := stored(); got != note || running(t, h) != idNormal {
+		t.Fatalf("description %q, running %q", got, running(t, h))
+	}
+	for _, bad := range []string{strings.Repeat("é", 501), "a\x00b"} {
+		body.Description = bad
+		p := checkProblem(t, h.do(t, httpPut, pathProfiles+"/"+idNormal, RoleStandard, body), http.StatusBadRequest, codeInvalid)
+		if len(p.Errors) != 1 || p.Errors[0].Field != "description" || stored() != note {
+			t.Fatalf("%.5q: %+v, stored %q", bad, p.Errors, stored())
+		}
+	}
+	for _, good := range []string{strings.Repeat("é", 500), ""} {
+		body.Description = good
+		wantStatus(t, h.do(t, httpPut, pathProfiles+"/"+idNormal, RoleStandard, body), http.StatusOK)
+		if got := stored(); got != good {
+			t.Fatalf("stored %.5q, want %.5q", got, good)
+		}
+	}
 }
 
 // TestProfileRefusals: what PUT /schedule refuses, and Amber's mode, which

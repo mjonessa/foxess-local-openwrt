@@ -151,6 +151,9 @@ export async function renderSchedule() {
   // a profile being edited fills the form; the revision stays the
   // inverter's, for a save there
   const ed = S.profileEdit;
+  // editing a profile fills the form from the profile; nothing here
+  // touches the inverter, so the form is not a save target and the
+  // scheduler switch (a live setting, not a profile's) is not shown
   const sch = ed ? { ...S.state.schedule, enabled: true, groups: ed.groups } : S.state.schedule;
   const ov = !ed && S.state.schedule_override?.active ? S.state.schedule_override.group : 0;
   const groups = [];
@@ -167,30 +170,35 @@ export async function renderSchedule() {
   const spare = windows.some((g) => !g.enabled && !gap(g));
   const shown = windows.filter((g) => g.enabled || gap(g)).length;
   return `
-  ${pageHead(tr("Schedule"), esc(def
+  ${ed ? profileEditHead(ed) : pageHead(tr("Schedule"), esc(def
     ? tr("Daily time windows, and the default mode that runs outside them.")
     : tr("Daily time windows. Outside them the inverter follows its work mode.")))}
-  ${profileEditBar()}
-  <form id="schedule-form" data-cmd="schedule"${ed ? " data-whole" : ""} data-revision="${esc(sch?.revision ?? "")}" hx-put="${API}/schedule" hx-encoding="json" hx-swap="none">
+  <form id="schedule-form"${ed ? "" : ` data-cmd="schedule" data-revision="${esc(sch?.revision ?? "")}" hx-put="${API}/schedule" hx-encoding="json" hx-swap="none"`}>
     <article class="panel">
-      <label class="row"><input id="sched-enabled" name="enabled" type="checkbox" switch ${sch?.enabled ? "checked" : ""}> <strong>${esc(tr("Scheduler"))}</strong> <span class="muted small">${esc(sch?.enabled ? tr("on") : tr("off — the schedule below is ignored"))}</span></label>
+      ${ed ? "" : `<label class="row"><input id="sched-enabled" name="enabled" type="checkbox" switch ${sch?.enabled ? "checked" : ""}> <strong>${esc(tr("Scheduler"))}</strong> <span class="muted small">${esc(sch?.enabled ? tr("on") : tr("off — the schedule below is ignored"))}</span></label>`}
       ${schedTimeline(groups, sch?.enabled)}
       <p class="legend small"><span><i class="lg k-chg"></i>${esc(tr("Force charge"))}</span><span><i class="lg k-dis"></i>${esc(tr("Force discharge"))}</span><span><i class="lg k-base"></i>${esc(tr("Other modes"))}</span>${def ? `<span>${esc(tr("Otherwise: {mode}", { mode: SCHED_TEXT[def.work_mode] ?? def.work_mode }))}</span>` : ""}</p>
     </article>
-    ${def ? `<div class="groups${sch?.enabled ? "" : " master-off"}">${schedDefault(def)}</div>` : ""}
+    ${def ? `<div class="groups${ed || sch?.enabled ? "" : " master-off"}">${schedDefault(def)}</div>` : ""}
     <h3 class="sub-head">${esc(tr("Windows"))}</h3>
-    <div class="groups${sch?.enabled ? "" : " master-off"}">${windows.map((g) => schedGroup(g, gap(g), g.index === ov)).join("")}
+    <div class="groups${ed || sch?.enabled ? "" : " master-off"}">${windows.map((g) => schedGroup(g, gap(g), g.index === ov)).join("")}
       ${shown ? "" : `<p class="muted small" id="sched-none">${esc(def ? tr("No windows: the default mode runs all day.") : tr("No windows: the work mode runs all day."))}</p>`}
     </div>
     <button type="button" class="ghost" data-action="sched-add" ${spare ? "" : "disabled"}>${esc(tr("Add a window"))}</button>
     <p class="muted small">${esc(tr("Windows may nest (a narrow window inside a long one) or touch, but not partly overlap. End must be after start."))}</p>
-    ${writeNote("schedule")}
-    <div class="savebar">
-      <span id="sched-dirty" class="muted small${ed ? " warn" : ""}">${esc(ed ? tr("Unsaved changes") : tr("No changes"))}</span>
+    ${ed ? profileEditBar(ed, ok) : writeNote("schedule")}
+    ${ed ? "" : `<div class="savebar">
+      <span id="sched-dirty" class="muted small">${esc(tr("No changes"))}</span>
       <button type="button" class="ghost" data-action="sched-reset">${esc(tr("Reset"))}</button>
       <button data-cmd="schedule" type="submit" class="cmd" ${ok ? "" : "disabled"}>${esc(tr("Save schedule"))}</button>
-    </div>
+    </div>`}
   </form>
-  ${profilesPanel(list, ok)}`;
+  ${ed ? "" : profilesPanel(list, ok)}`;
+}
+
+// profileEditHead: the editor is a page of its own, not the Schedule
+// page with a banner on it.
+function profileEditHead(ed) {
+  return `<h2>${esc(tr("Edit profile"))}</h2><p class="muted">${esc(tr("Editing \"{name}\". Save stores the profile only; the inverter keeps its schedule until you save and apply it.", { name: ed.name }))}</p>`;
 }
 
