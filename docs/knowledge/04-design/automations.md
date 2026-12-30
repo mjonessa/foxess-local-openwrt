@@ -167,7 +167,6 @@ table as last polled, up to 5 minutes old.
 `TestSectionsOf`; `cmd/foxess-local::TestGwObsReadsPublishNothing`.
 
 ### D-041: Schedule profiles — a named schedule, applied by name
-**Status**: designed (2026-12-30), not built.
 **Context** (owner, 2026-12-30): switching between a cautious schedule and
 a bolder one (a holiday, say) means remembering every window's details. An
 automation can already send a whole table, but then the windows live in its
@@ -244,7 +243,8 @@ do not need this, and nothing changes for them.
   writes the form to the inverter, to try it.
 - *Apply* lists what would change and asks first. It is off while the form
   has unsaved changes.
-- *Rename* and *Delete*. The id is shown, for automations.
+- *Delete*; a rename is an edit of the name. The id is shown, for
+  automations.
 
 **Home Assistant**: a `rest_command`. `docs/home-assistant.md` gets the
 recipe with the feature: retry until the answer is `200`, and a `timeout`
@@ -261,6 +261,10 @@ above the 30 s a write may take (Home Assistant's default is 10 s).
   there before.
 **Left out of the first version**: switching at a time or date; MCP tools;
 a profile selector in foxess-control.
+**Traces**: `internal/api::TestProfileSwitch`, `TestProfileTurnsTheSchedulerOn`,
+`TestProfileWithoutTheOverride`, `TestProfileNeverQueued`,
+`TestProfileOverAChangedTable`, `TestProfileSaysEverything`,
+`TestProfileRefusals`, `TestProfileNames`; `internal/web::TestProfileForm`.
 
 ### D-030: Notices from automations, and a kept list of every notice
 **Context** (owner, 2026-11-21): a sidecar should tell the owner what it

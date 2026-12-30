@@ -191,6 +191,57 @@ inverter accepts; a higher one is refused with `400 invalid_value`. It is
 absent for a model whose maximum is not confirmed yet (so far only the
 KH10's is).
 
+### Switching between schedules
+
+Set up the windows on the web UI's Schedule page and save them there as
+**profiles**, say *Normal* and *Holiday*. An automation then applies one by
+its id (the page shows it), and you can change a profile's windows later
+without touching the automation. A changed profile reaches the inverter
+the next time it is applied.
+
+```yaml
+# configuration.yaml
+rest_command:
+  foxess_profile:
+    url: "http://foxess.local:18080/api/v1/schedule/profiles/{{ id }}/apply"
+    method: POST
+    timeout: 45   # a schedule write can take 30 s; the default is 10
+    headers:
+      Authorization: !secret foxess_control
+```
+
+```yaml
+# an automation: the holiday switch chooses the profile
+mode: restart
+triggers:
+  - trigger: state
+    entity_id: input_boolean.holiday
+actions:
+  - repeat:
+      sequence:
+        - action: rest_command.foxess_profile
+          data:
+            id: "{{ 'holiday' if is_state('input_boolean.holiday', 'on') else 'normal' }}"
+          response_variable: answer
+          continue_on_error: true
+        - if: "{{ answer is not defined or answer.status != 200 }}"
+          then:
+            - delay: "00:05:00"
+      until: "{{ (answer is defined and answer.status == 200) or repeat.index >= 24 }}"
+```
+
+The repeat matters: a profile is refused, never kept for later, while the
+inverter is offline (`503`) or a schedule override runs (`409
+override_active`, with its end in `until`). Asking again is safe. A
+profile the inverter already holds is not written.
+
+Applying replaces the **whole** schedule, windows made by other
+automations or by the foxess-control integration included. If Home
+Assistant manages your windows itself, do not use profiles beside it.
+
+`/state`'s `schedule_profile` (`id` and `name`) is the profile the inverter
+holds, or `null` when its schedule matches none.
+
 ## 4. Notifications into Home Assistant
 
 The app can send its alerts to a Home Assistant **webhook trigger**: the
