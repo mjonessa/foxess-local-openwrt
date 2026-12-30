@@ -76,12 +76,23 @@ export async function loadCfg() {
 
 // loadSettings: GET /settings (null when it cannot be read).
 export async function loadSettings() {
+  const sets = await readSettings();
+  if (sets !== undefined) knownSettings = sets;
+  return sets ?? null;
+}
+
+// knownSettings: the last answer (null: none, or refused), for a page
+// drawn before the next one.
+/** @type {any} */
+export let knownSettings = null;
+
+// readSettings: undefined when the service does not answer.
+async function readSettings() {
   try {
     const r = await apiFetch("/settings");
     if (r.status === 401 && S.token) { gate(tr("the token was rejected — sign in again")); return null; }
-    if (r.ok) return await r.json();
-  } catch { /* the panel says it cannot load */ }
-  return null;
+    return r.ok ? await r.json() : null;
+  } catch { return undefined; /* the panel says it cannot load */ }
 }
 
 // activityNav switches between the change log and the raw messages.

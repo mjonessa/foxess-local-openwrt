@@ -2,21 +2,49 @@
 // The Schedule page's profiles (D-041): named schedules, defined here and
 // applied from here or by an automation. Saving one never writes to the
 // inverter.
-import { CODE_TEXT, S, apiFetch, byId, confirmDlg, editing, esc, fmtTime, problemOf, setBusy, toast } from "./core.js";
+import { CODE_TEXT, S, apiFetch, byId, confirmDlg, editing, esc, fmtTime, problemOf, setBusy, toast, unsaved } from "./core.js";
+import { writable } from "./dashboard.js";
 import { hooks } from "./hooks.js";
 import { tr } from "./i18n.js";
 import { changes, draftGroups, withoutWindow } from "./profileform.js";
 import { SCHED_TEXT, fmtLimitW } from "./schedule.js";
 
-/** @type {any[]} */
-let profiles = [];
+// the list as last known (null: not known). The page is drawn from it at
+// once; refreshProfiles then brings it up to date.
+/** @type {any[] | null} */
+let profiles = null;
+let listSeq = 0; // an answer older than the last change is dropped
 
-// loadProfiles: the list, or null when it cannot be had.
-export async function loadProfiles() {
-  const resp = await apiFetch("/schedule/profiles");
-  if (!resp.ok) return null;
-  profiles = (await resp.json()).items ?? [];
-  return profiles;
+const profileOf = (id) => profiles?.find((x) => x.id === id);
+
+// keepProfile puts a stored profile in the list, so that the page is
+// right before the list is read again.
+function keepProfile(p) {
+  listSeq++;
+  if (profiles) profiles = profileOf(p.id) ? profiles.map((x) => (x.id === p.id ? p : x)) : [...profiles, p];
+}
+
+// refreshProfiles reads the list for the page already shown and redraws
+// only the rows, so a name being typed stays.
+export async function refreshProfiles() {
+  if (S.profileEdit) return; // the editor shows no list
+  const seq = ++listSeq;
+  const before = JSON.stringify(profiles);
+  try {
+    const resp = await apiFetch("/schedule/profiles");
+    const next = resp.ok ? (await resp.json()).items ?? [] : null;
+    if (seq !== listSeq) return;
+    profiles = next;
+  } catch { /* not answering: what is known stays */ }
+  const box = byId("profile-list");
+  if (!box || seq !== listSeq) return;
+  if (!profiles) {
+    byId("profiles").remove();
+    return;
+  }
+  if (JSON.stringify(profiles) === before) return;
+  box.innerHTML = profileRows();
+  if (unsaved()) lockApply();
 }
 
 // profileEditBar: the editor's own fields and save bar. A profile is only
@@ -37,11 +65,12 @@ export function profileEditBar(ed, ok) {
     </div>`;
 }
 
-export function profilesPanel(list, ok) {
-  if (list === null) return "";
+function profileRows() {
+  if (!profiles) return `<p class="muted small">${esc(tr("Loading…"))}</p>`;
+  if (!profiles.length) return `<p class="muted small">${esc(tr("No profiles yet."))}</p>`;
   const now = S.state.schedule_profile?.id;
-  const dis = !ok || S.profileEdit ? " disabled" : "";
-  const rows = list.map((p) => `<li class="item">
+  const dis = writable("schedule") ? "" : " disabled";
+  return `<ul class="list">${profiles.map((p) => `<li class="item">
       <div class="item-main">
         <div class="item-title">${esc(p.name)}${p.id === now ? ` <span class="chip ok">${esc(tr("running"))}</span>` : ""}</div>
         ${p.description ? `<div class="muted small profile-desc">${esc(p.description)}</div>` : ""}
@@ -50,11 +79,14 @@ export function profilesPanel(list, ok) {
       <button type="button" class="ghost small-btn" data-action="profile-apply" data-id="${esc(p.id)}"${dis}>${esc(tr("Apply"))}</button>
       <button type="button" class="ghost small-btn" data-action="profile-edit" data-id="${esc(p.id)}">${esc(tr("Edit"))}</button>
       <button type="button" class="ghost small-btn danger" data-action="profile-delete" data-id="${esc(p.id)}">${esc(tr("Delete"))}</button>
-    </li>`).join("");
+    </li>`).join("")}</ul>`;
+}
+
+export function profilesPanel() {
   return `<article class="panel" id="profiles">
       <h3>${esc(tr("Profiles"))}</h3>
       <p class="muted small">${esc(tr("Save the schedule under a name, and switch to it later from here or from an automation."))}</p>
-      ${list.length ? `<ul class="list">${rows}</ul>` : `<p class="muted small">${esc(tr("No profiles yet."))}</p>`}
+      <div id="profile-list">${profileRows()}</div>
       <div class="fields">
         <label>${esc(tr("Profile name"))}<input id="profile-name" type="text" maxlength="40"></label>
         <label>${esc(tr("Description"))}<textarea id="profile-description" rows="3" maxlength="500"></textarea></label>
@@ -91,6 +123,7 @@ async function store(method, path, name, description) {
   const resp = await apiFetch(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, description, groups }) });
   if (!resp.ok) return failed(resp);
   const p = await resp.json();
+  keepProfile(p);
   toast(tr("profile saved: {name}", { name: p.name }));
   S.audit.stale = true;
   // a new profile is left in the form it came from, for another one;
@@ -101,7 +134,7 @@ async function store(method, path, name, description) {
 
 async function edit(id) {
   if (editing() && !(await confirmDlg(tr("discard your changes?"), tr("The schedule form has changes that were not saved."), tr("discard")))) return;
-  const p = profiles.find((x) => x.id === id);
+  const p = profileOf(id);
   if (!p) return;
   S.profileEdit = { id, name: p.name, description: p.description ?? "", groups: draftGroups(p.groups, S.state.schedule?.groups) };
   hooks.render();
@@ -109,10 +142,12 @@ async function edit(id) {
 }
 
 async function remove(id) {
-  const name = profiles.find((x) => x.id === id)?.name ?? id;
+  const name = profileOf(id)?.name ?? id;
   if (!(await confirmDlg(tr("delete this profile?"), tr("\"{name}\" is removed. The inverter keeps its schedule. An automation that applies this profile will fail.", { name }), tr("delete")))) return;
   const resp = await apiFetch("/schedule/profiles/" + encodeURIComponent(id), { method: "DELETE" });
   if (!resp.ok) return failed(resp);
+  listSeq++;
+  if (profiles) profiles = profiles.filter((x) => x.id !== id);
   if (S.profileEdit?.id === id) S.profileEdit = null;
   S.audit.stale = true;
   toast(tr("profile deleted"));
@@ -164,9 +199,7 @@ async function storeAndApply() {
   const id = S.profileEdit.id;
   const name = byId("profile-edit-name").value;
   const f = byId("schedule-form");
-  let groups = hooks.scheduleBody(f, true).groups;
-  const p = profiles.find((x) => x.id === id);
-  if (!p) return;
+  const groups = hooks.scheduleBody(f, true).groups;
   const lines = changeLines(groups);
   const body = lines.length ? [tr("The whole schedule is replaced:"), ...lines].join("\n") : tr("The inverter already holds this schedule.");
   if (!(await confirmDlg(tr("save and apply \"{name}\"?", { name }), body, tr("Save and apply")))) return;
@@ -179,12 +212,12 @@ async function storeAndApply() {
   const saved = await resp.json();
   S.audit.stale = true;
   S.profileEdit = null;
-  profiles = (await loadProfiles()) ?? [];
+  keepProfile(saved);
   await applySend(saved.id, saved);
 }
 
 async function apply(id) {
-  const p = profiles.find((x) => x.id === id);
+  const p = profileOf(id);
   if (!p) return;
   const lines = changeLines(p.groups);
   const body = lines.length ? [tr("The whole schedule is replaced:"), ...lines].join("\n") : tr("The inverter already holds this schedule.");

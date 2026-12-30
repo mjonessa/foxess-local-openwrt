@@ -908,7 +908,7 @@ const ROUTE_SECTIONS = {
 };
 
 // unsaved: the schedule form has edits that were not saved
-function unsaved() {
+export function unsaved() {
   return !!byId("sched-dirty")?.classList.contains("warn");
 }
 

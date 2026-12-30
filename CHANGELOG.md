@@ -87,6 +87,9 @@ version; anything else bumps the patch version.
   correction and how many in a row it was, and the limit of one
   correction an hour started again. If the last correction cannot be
   read back, corrections wait and the check warns.
+- The Schedule and Inverter pages appear at once over a slow connection
+  or with many pages open. They used to stay on the previous page until
+  the service had answered.
 - Starting or ending a schedule override no longer undoes a schedule
   change made in the FoxESS app or on the inverter in the last few
   minutes.

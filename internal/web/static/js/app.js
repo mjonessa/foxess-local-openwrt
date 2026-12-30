@@ -8,8 +8,9 @@ import { afterDashboard, renderDashboard, watchWide } from "./dashboard.js";
 import { renderDevice } from "./device.js";
 import { hooks } from "./hooks.js";
 import { tr } from "./i18n.js";
+import { refreshProfiles } from "./profiles.js";
 import { renderSchedule } from "./schedule.js";
-import { renderAccess, renderNotifications, renderQuirks, renderReport, renderSite, renderStorage, renderUpdates } from "./settings.js";
+import { refreshBudget, renderAccess, renderNotifications, renderQuirks, renderReport, renderSite, renderStorage, renderUpdates } from "./settings.js";
 import { renderSetup, scanPoll } from "./setup.js";
 import { renderNotices, renderSystem } from "./system.js";
 
@@ -84,7 +85,14 @@ let renderSeq = 0;
 
 
 // AFTER: post-render hooks per route (the charts need the DOM in #view).
-const AFTER = { "device": () => scanPoll(), "dashboard": afterDashboard, "cloud": afterCloud, "schedule": afterSchedule, "inverter": () => hooks.paintNow(S.state) };
+const AFTER = { "device": () => scanPoll(), "dashboard": afterDashboard, "cloud": afterCloud, "schedule": afterSchedule, "inverter": afterInverter };
+
+// The Schedule and Inverter pages are drawn from what the page holds;
+// what they must ask for is filled in when it arrives.
+function afterInverter() {
+  hooks.paintNow(S.state);
+  refreshBudget();
+}
 
 // afterSchedule positions the timeline blocks (CSSOM, CSP-safe).
 function afterSchedule() {
@@ -92,6 +100,7 @@ function afterSchedule() {
     b.style.setProperty("--a", b.dataset.a);
     b.style.setProperty("--b", b.dataset.b);
   }
+  refreshProfiles();
 }
 
 // renderNow applies a render that was deferred by a gate below.
