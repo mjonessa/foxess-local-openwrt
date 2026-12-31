@@ -888,6 +888,7 @@
   "Edit": "Bearbeiten",
   "Profiles": "Profile",
   "Save the schedule under a name, and switch to it later from here or from an automation.": "Speichern Sie den Zeitplan unter einem Namen und wechseln Sie später hier oder per Automatisierung zu ihm.",
+  "Loading…": "Wird geladen…",
   "No profiles yet.": "Noch keine Profile.",
   "Save as profile": "Als Profil speichern",
   "profile saved: {name}": "Profil gespeichert: {name}",

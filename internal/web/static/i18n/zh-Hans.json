@@ -888,6 +888,7 @@
   "Edit": "编辑",
   "Profiles": "方案",
   "Save the schedule under a name, and switch to it later from here or from an automation.": "为计划命名并保存，之后可在此处或通过自动化切换。",
+  "Loading…": "正在加载…",
   "No profiles yet.": "还没有方案。",
   "Save as profile": "另存为方案",
   "profile saved: {name}": "方案已保存：{name}",

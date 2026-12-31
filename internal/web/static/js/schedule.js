@@ -4,7 +4,7 @@ import { $, API, S, SCHED_MODES, esc, feed } from "./core.js";
 import { loadState, pageHead, writable, writeNote } from "./dashboard.js";
 import { locale, tr } from "./i18n.js";
 import { windowKey } from "./profileform.js";
-import { loadProfiles, profileEditBar, profilesPanel } from "./profiles.js";
+import { profileEditBar, profilesPanel } from "./profiles.js";
 
 export const SCHED_TEXT = {
   "self-use": tr("Self-use"), "feed-in": tr("Feed-in first"), "backup": tr("Backup"), "peak-shaving": tr("Peak shaving"),
@@ -147,7 +147,6 @@ function schedGroup(g, gap, override) {
 
 export async function renderSchedule() {
   if (!(await loadState())) return null;
-  const list = await loadProfiles();
   // a profile being edited fills the form; the revision stays the
   // inverter's, for a save there
   const ed = S.profileEdit;
@@ -193,7 +192,7 @@ export async function renderSchedule() {
       <button data-cmd="schedule" type="submit" class="cmd" ${ok ? "" : "disabled"}>${esc(tr("Save schedule"))}</button>
     </div>`}
   </form>
-  ${ed ? "" : profilesPanel(list, ok)}`;
+  ${ed ? "" : profilesPanel()}`;
 }
 
 // profileEditHead: the editor is a page of its own, not the Schedule

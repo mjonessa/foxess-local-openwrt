@@ -1,10 +1,10 @@
 // @ts-check
-import { $, API, CODE_TEXT, ROLES, S, apiFetch, byId, esc, fmtTime, gate, problemOf, refreshUpdateBadge, toast } from "./core.js";
+import { $, API, CODE_TEXT, ROLES, S, apiFetch, applyRoleLocks, byId, esc, fmtTime, gate, problemOf, refreshUpdateBadge, setBusy, toast } from "./core.js";
 import { METER2_TEXT, download, loadState, pageHead } from "./dashboard.js";
 import { hooks } from "./hooks.js";
 import { tr } from "./i18n.js";
 import { bundlePeriods, reportPeriods } from "./periods.js";
-import { loadCfg, loadSettings } from "./system.js";
+import { knownSettings, loadCfg, loadSettings } from "./system.js";
 import { fmtAgo, SOURCE_TEXT, accessPanel, capacityPanel, loadQuirks, loadSiteCtx, median, setupSave, stepHead, zonePanel } from "./shared.js";
 
 // ---------- settings ----------
@@ -269,6 +269,23 @@ function fmtEvery(sec) {
   return tr("{n} hours", { n: Math.round(sec / 360) / 10 });
 }
 
+// refreshBudget reads the settings for the write budget panel already
+// shown and redraws it, unless its fields are being changed.
+export async function refreshBudget() {
+  const before = JSON.stringify(knownSettings);
+  await loadSettings();
+  const box = byId("write-budget");
+  if (!box) return;
+  const inputs = [...box.querySelectorAll("input")];
+  if (JSON.stringify(knownSettings) === before && inputs.length > 0) return;
+  if (inputs.some((el) => el === document.activeElement || el.value !== el.dataset.orig)) return;
+  box.outerHTML = writeBudgetPanel(S.state, knownSettings);
+  const drawn = byId("write-budget");
+  htmx.process(drawn);
+  applyRoleLocks(drawn);
+  setBusy(S.cmdBusy > 0);
+}
+
 // writeBudgetPanel: how many writes each setting has left, the burst and
 // recharge knobs, and the reset (expert).
 export function writeBudgetPanel(st, sets) {
@@ -292,7 +309,7 @@ export function writeBudgetPanel(st, sets) {
   const lead = anyB
     ? tr("Each change is stored in the inverter's memory, which wears out. Each setting may change up to its limit in a row; after that one more change is allowed every {every}. A change the inverter already holds costs nothing.", { every })
     : tr("Each change is stored in the inverter's memory, which wears out. There is no limit on changes now (a limit of 0).");
-  return `<article class="panel">
+  return `<article class="panel" id="write-budget">
       <h3>${esc(tr("Write budget"))}</h3>
       <p class="muted small">${esc(lead)}</p>
       ${anyB ? `<dl class="kv">${rows}</dl>` : ""}
@@ -371,7 +388,9 @@ export async function tuningSave() {
     body[k] = v === "" ? null : Number(v);
   }
   if (Object.keys(body).length === 0) { toast(tr("nothing changed")); return; }
-  if (await setupSave("/settings", "PUT", body, tr("saved"))) hooks.render();
+  if (!(await setupSave("/settings", "PUT", body, tr("saved")))) return;
+  await loadSettings(); // the Inverter page draws from it
+  hooks.render();
 }
 
 // notifySave stores both targets ("" = off).

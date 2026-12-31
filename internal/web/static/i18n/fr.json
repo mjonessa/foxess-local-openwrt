@@ -888,6 +888,7 @@
   "Edit": "Modifier",
   "Profiles": "Profils",
   "Save the schedule under a name, and switch to it later from here or from an automation.": "Enregistrez le planning sous un nom, puis basculez vers lui plus tard d'ici ou depuis une automatisation.",
+  "Loading…": "Chargement…",
   "No profiles yet.": "Aucun profil pour l'instant.",
   "Save as profile": "Enregistrer comme profil",
   "profile saved: {name}": "profil enregistré : {name}",

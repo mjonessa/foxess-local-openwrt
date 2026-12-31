@@ -4,7 +4,7 @@ import { activeWhy, flowMarkup, limitsLegend, loadState, pageHead, writable, wri
 import { tr } from "./i18n.js";
 import { SCHED_TEXT, hhmmMin } from "./schedule.js";
 import { writeBudgetPanel } from "./settings.js";
-import { ICO, deviceSummary, hubLink, loadSettings } from "./system.js";
+import { ICO, deviceSummary, hubLink, knownSettings } from "./system.js";
 
 const WORK_MODE_TEXT = {
   "self-use": [tr("Self-use"), tr("Solar and battery power the house first; surplus charges the battery, then exports.")],
@@ -14,7 +14,6 @@ const WORK_MODE_TEXT = {
 export async function renderControl() {
   if (!(await loadState())) return null;
   const st = S.state;
-  const sets = await loadSettings();
   const wmOK = writable("work_mode");
   const wmBtn = (m) => {
     const active = m === st.work_mode;
@@ -55,7 +54,7 @@ export async function renderControl() {
     </article>
 
     ${limitsPanel(st)}
-    ${writeBudgetPanel(st, sets)}
+    ${writeBudgetPanel(st, knownSettings)}
     <ul class="hub inv-links">
       ${hubLink("device", tr("About this inverter"), deviceSummary(st), ICO.device)}
       ${hubLink("quirks", tr("Inverter quirks"), esc(tr("compensate for known reading quirks")), ICO.quirks)}
