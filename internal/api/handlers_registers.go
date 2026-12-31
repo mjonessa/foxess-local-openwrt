@@ -27,7 +27,7 @@ type registerReadResponse struct {
 	Registers []registerValue `json:"registers"`
 }
 
-// handleRegistersRead is POST /registers/read (installer): a raw
+// handleRegistersRead is POST /registers/read (expert): a raw
 // register read through the gateway — the recon probe for live-value
 // registers. Reads only; it writes nothing to the device (C-003: the
 // gateway is still the one path, validated and audited).

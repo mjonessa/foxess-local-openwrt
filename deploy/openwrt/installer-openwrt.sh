@@ -168,16 +168,18 @@ seed_config() {
 	[ -f "$src" ] || die "config.example.toml not found next to the deploy directory"
 	mode="${FORWARD_MODE:-off}"
 	case "$mode" in off | telemetry_only | full) ;; *) die "--forward-mode: off, telemetry_only or full (not $mode)" ;; esac
-	# state_dir on persistent storage; the first commented forward mode set
+	# state_dir on persistent storage; the first commented forward mode
+	# set; reading needs a token on a new install, as with installer.sh
 	awk -v sd="$STATE" -v m="$mode" '
 		!s && /^# state_dir = / { print "state_dir = \"" sd "\""; s = 1; next }
 		!f && /^# mode = "off"$/ { print "mode = \"" m "\""; f = 1; next }
+		!p && /^# public_read_only = true$/ { print "public_read_only = false"; p = 1; next }
 		{ print }
-		END { if (!s || !f) exit 1 }' "$src" >"$cfg.tmp" || die "could not seed $cfg from $src"
+		END { if (!s || !f || !p) exit 1 }' "$src" >"$cfg.tmp" || die "could not seed $cfg from $src"
 	chown root:foxess "$cfg.tmp"
 	chmod 0640 "$cfg.tmp"
 	mv "$cfg.tmp" "$cfg"
-	say "seeded $cfg (state in $STATE, cloud: $mode)"
+	say "seeded $cfg (state in $STATE, cloud: $mode; reading needs a token)"
 }
 
 write_gate_env() {
@@ -192,16 +194,39 @@ write_gate_env() {
 	[ -z "$INVERTER_MAC" ] || echo "$INVERTER_MAC" | grep -Eq '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$' || die "--inverter-mac: not a MAC address: $INVERTER_MAC"
 	[ -n "$GATEWAY_IP" ] || GATEWAY_IP="$(lan_ip_for "$INVERTER_IP")"
 	[ -n "$GATEWAY_IP" ] || die "cannot tell this router's address towards $INVERTER_IP: pass --gateway-ip"
+	# opt-ins set by hand survive the rewrite below (default: off — the
+	# inverter needs neither, and each is a way out of the gate)
+	ALLOW_NTP="$(sed -n 's/^ALLOW_NTP=//p' "$env" 2>/dev/null | tail -1)"
+	ALLOW_DNS="$(sed -n 's/^ALLOW_DNS=//p' "$env" 2>/dev/null | tail -1)"
 	{
 		echo "# foxess egress gate settings (installer-openwrt.sh)"
 		echo "INVERTER_IP=$INVERTER_IP"
 		echo "INVERTER_MAC=$INVERTER_MAC"
 		echo "# pinned: the gate loads at boot before routes may be ready"
 		echo "GATEWAY_IP=$GATEWAY_IP"
+		echo "# 1 lets the inverter reach time servers / this router's resolver;"
+		echo "# apply a change: /etc/init.d/foxess-gate reload"
+		echo "ALLOW_NTP=$ALLOW_NTP"
+		echo "ALLOW_DNS=$ALLOW_DNS"
 	} >"$env.tmp"
 	chmod 0644 "$env.tmp"
 	mv "$env.tmp" "$env"
 	say "gate: inverter $INVERTER_IP${INVERTER_MAC:+ / $INVERTER_MAC}, tproxy to $GATEWAY_IP"
+}
+
+# verify_binary: OpenWrt has no minisign package, so the signature is
+# checked on the PC (INSTALL-OPENWRT.md). With SHA256SUMS next to the
+# binary its checksum is checked here too, before it first runs.
+verify_binary() {
+	sums="$(dirname "$BIN")/SHA256SUMS"
+	if [ ! -f "$sums" ]; then
+		say "note  no SHA256SUMS next to $BIN: be sure you verified it on your PC"
+		return
+	fi
+	sum="$(sha256sum "$BIN" | cut -d' ' -f1)"
+	grep -qxF "$sum  foxess-local_linux_$(arch_suffix)" "$sums" ||
+		die "$BIN does not match SHA256SUMS (foxess-local_linux_$(arch_suffix)): do not install it; download it again"
+	say "checksum matches SHA256SUMS"
 }
 
 install_binary() {
@@ -214,10 +239,12 @@ install_binary() {
 	fi
 	if [ -z "$BIN" ]; then
 		[ -x "$dst" ] || die "no binary: pass --binary foxess-local_linux_$(arch_suffix) (verify it with minisign first, see INSTALL.md)"
-		say "kept $dst ($("$dst" version 2>/dev/null || echo '?'))"
+		# not run here: its own user can write it, so root must not
+		say "kept $dst"
 		return
 	fi
 	[ -f "$BIN" ] || die "--binary: $BIN not found"
+	verify_binary
 	chmod 0755 "$BIN"
 	"$BIN" version >/dev/null 2>&1 || die "$BIN does not run on this CPU ($(uname -m))"
 	mkd "$STATE/bin" foxess:foxess 0700

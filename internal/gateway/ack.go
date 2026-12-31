@@ -16,6 +16,7 @@ type rtCommand struct {
 	id           string
 	cmd          Command
 	enqAt        time.Time
+	startedAt    time.Time // its first frame was injected
 	lastActivity time.Time // last device response (the inFlightTTL base)
 	status       Status
 	detail       string
@@ -36,6 +37,13 @@ type rtCommand struct {
 	// write it answered with a Modbus exception (Result.Refused)
 	written int
 	refused *Refusal
+	// conflict: the table read is not the expected one; revision: the
+	// table's once the command is acked (Result)
+	conflict bool
+	revision string
+	// unreadable: registers only the expected revision needs, which the
+	// inverter refused to read (Result.Unreadable)
+	unreadable []int
 	// counted: the write phase is on the budget (once per command, not
 	// per paced frame)
 	counted bool
@@ -77,6 +85,8 @@ func (g *Gateway) Ack(cmdID string, echo frame.Frame) error {
 		if len(g.acked) > ackRingCap {
 			g.acked = g.acked[len(g.acked)-ackRingCap:]
 		}
+	}
+	if terminal(rt.status) { // acked, or a conflict: the slot is free
 		g.flushLocked()
 	}
 	return nil
@@ -88,11 +98,14 @@ func (g *Gateway) ackEchoLocked(rt *rtCommand, echo frame.Frame) error {
 		return fmt.Errorf("%w: device lead %#02x is not inverter-originated", ErrEchoMismatch, echo.Device[0])
 	}
 	p := echo.Payload
-	if len(p) == 0 || p[0] != fnUnit {
+	if len(p) < 2 || p[0] != fnUnit {
 		return fmt.Errorf("%w: payload %x does not start with unit 0x01", ErrEchoMismatch, p)
 	}
 	if p[1]&exceptionBit != 0 && len(p) >= 3 {
 		code := int(p[2])
+		if len(rt.writes) == 0 && rt.skipUnreadable(code) {
+			return g.readAnsweredLocked(rt)
+		}
 		if len(rt.writes) == 0 {
 			// the read phase: the probe's "register not supported"
 			return fmt.Errorf("%w %d (%s; fn %#02x)", ErrModbusException, code, exceptionName(code), p[1]&^exceptionBit)
@@ -166,14 +179,20 @@ func (g *Gateway) ackReadLocked(rt *rtCommand, p []byte) error {
 		return fmt.Errorf("%w: read response bc=%d does not match pending read @%d x%d",
 			ErrEchoMismatch, bc, req.addr, req.cnt)
 	}
-	rt.lastActivity = g.clock()
-	rt.readAnsweredAt = rt.lastActivity
-	rt.reads = rt.reads[1:]
 	for i := range req.cnt {
 		v := int(p[3+2*i])<<byteShift | int(p[4+2*i])
 		//nolint:gosec // G115: register address within the schedule block set.
 		rt.current = append(rt.current, RegisterValue{Addr: uint16(req.addr + i), Value: uint16(v)})
 	}
+	return g.readAnsweredLocked(rt)
+}
+
+// readAnsweredLocked goes on after the oldest pending read was answered:
+// the next read, or the end of the read phase.
+func (g *Gateway) readAnsweredLocked(rt *rtCommand) error {
+	rt.lastActivity = g.clock()
+	rt.readAnsweredAt = rt.lastActivity
+	rt.reads = rt.reads[1:]
 	if len(rt.reads) > 0 {
 		return g.injectReadLocked(rt) // the next read, now this one is answered
 	}
@@ -207,19 +226,32 @@ func (g *Gateway) injectReadLocked(rt *rtCommand) error {
 
 // startWritePhaseLocked builds and injects the write phase once the read
 // phase is complete (skipped when the inverter already holds the values
-// — WithSkipUnchanged).
+// — WithSkipUnchanged; refused when its schedule is not the expected one
+// — Command.Expect).
 func (g *Gateway) startWritePhaseLocked(rt *rtCommand) error {
 	frs, wrs, err := writeFrames(rt.cmd, rt.current, g.envFn)
-	if err != nil {
-		return fmt.Errorf("gateway: build write phase: %w", err)
+	if err == nil && rt.cmd.Expect != "" {
+		rt.revision = ScheduleRevision(readerOf(afterWrites(rt.current, frs)))
 	}
-	if g.skipUnchanged {
+	if err == nil && g.skipUnchanged {
 		frs, wrs = changedWrites(rt.cmd.Kind, frs, wrs, rt.current)
 		if len(frs) == 0 {
-			rt.unchanged = true // the inverter already holds it: no write
+			// the inverter already holds it: no write. Before the
+			// expected revision: a retry of a write that had landed
+			// undoes nothing.
+			rt.unchanged = true
 			g.finishWritesLocked(rt)
 			return nil
 		}
+	}
+	// before err: a change that also rules the write out is the reason
+	if rt.cmd.Expect != "" && rt.cmd.revisionIn(curMap(rt.current)) != rt.cmd.Expect {
+		rt.conflict = true
+		g.failCommandLocked(rt, conflictDetail)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("gateway: build write phase: %w", err)
 	}
 	rt.pendingWrites = zipWrites(frs, wrs)
 	return g.injectNextWriteLocked(rt)

@@ -280,6 +280,21 @@ func changedWrites(k CommandKind, frs []frame.Frame, wrs []writeReq, current []R
 	return outF, outW
 }
 
+// afterWrites is the registers read, as the writes leave them.
+func afterWrites(current []RegisterValue, frs []frame.Frame) map[uint16]uint16 {
+	cur := curMap(current)
+	for i := range frs {
+		mb, err := frame.ParseModbus(frs[i].Payload)
+		if err != nil || mb.Fn != fnWriteMulti {
+			continue // a schedule push is fn10 writes only
+		}
+		for r := range mb.Count {
+			cur[regAddr(mb.Addr+r)] = uint16(mb.Data[bytesPerReg*r])<<byteShift | uint16(mb.Data[bytesPerReg*r+1])
+		}
+	}
+	return cur
+}
+
 // holdsWrite reports whether every register a write PDU sets already
 // holds its value (an unparsable PDU never counts as held).
 func holdsWrite(p []byte, cur map[uint16]uint16) bool {

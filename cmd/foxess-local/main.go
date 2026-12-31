@@ -53,7 +53,7 @@ const certFileMode = 0o600
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: foxess-local run|config|doctor|version|upgrade|verify-release|tokens|certgen|emudhra-check [flags]")
+		fmt.Fprintln(os.Stderr, "usage: foxess-local run|config|doctor|version|upgrade|verify-release|tokens|certgen|emudhra-check|backup|restore [flags]")
 		os.Exit(exitUsage)
 	}
 	switch os.Args[1] {
@@ -65,6 +65,10 @@ func main() {
 		os.Exit(certgenRun(os.Args[2:]))
 	case "emudhra-check":
 		os.Exit(emudhraCheck(os.Args[2:]))
+	case "backup":
+		os.Exit(backupRun(os.Args[2:]))
+	case "restore":
+		os.Exit(restoreRun(os.Args[2:]))
 	case "tokens":
 		os.Exit(tokensCmd(os.Args[2:]))
 	case "version":
@@ -114,6 +118,7 @@ func runCmd(args []string) int {
 	}
 	h.Start(ctx)
 	h.ServeHTTP()
+	h.startWatchdog()
 	// The inverter listener binds asynchronously (prox exposes no ready
 	// signal): its own "listening" log line is the readiness proof; a
 	// bind that does not clear within listenerBindWait is fatal (DEF-009).
@@ -172,7 +177,7 @@ func scanPEMFile(path string) (int, error) {
 	for rest := data; len(rest) > 0; {
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
-		if block == nil || block.Type != pemCertType {
+		if block == nil || block.Type != certgen.PEMCertificate {
 			break
 		}
 		cert, perr := x509.ParseCertificate(block.Bytes)
@@ -195,7 +200,7 @@ func scanPEMFile(path string) (int, error) {
 // writes cert.pem, key.pem, and cert-manifest.json into -out.
 func certgenRun(args []string) int {
 	fs := flag.NewFlagSet("certgen", flag.ExitOnError)
-	ips := fs.String("ip", defaultLeafIP.String(), "comma-separated leaf iPAddress SANs")
+	ips := fs.String("ip", certgen.DefaultLeafIP.String(), "comma-separated leaf iPAddress SANs")
 	hosts := fs.String("host", "", "comma-separated leaf DNS SANs")
 	anchor := fs.String("anchor", string(certgen.AnchorSelfSigned), "anchor kind: selfsigned|small-key|extracted-ca|own-ca")
 	issuer := fs.String("issuer", "", "issuer cert PEM (all anchors except selfsigned)")

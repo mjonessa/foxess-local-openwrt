@@ -1,3 +1,4 @@
+// @ts-check
 // The dashboard's state of charge between readings (owner, 2026-11-21).
 //
 // The estimate arrives every ~5 s, in 0.01 % steps. Between readings the

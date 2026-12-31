@@ -97,7 +97,7 @@ func diskCheck(free, total, minFree uint64, err error) api.Check {
 // readyChecks are the host's readiness checks (api.WithReadyChecks).
 func (h *handle) readyChecks() []api.Check {
 	free, total, err := diskspace.Free(h.storeDir())
-	gate := gateStatusCheck(gateStatusPath(), h.clk())
+	gate := warnWithoutMAC(gateStatusCheck(gateStatusPath(), h.clk()), gateEnvPath)
 	if noInverter(gateEnvPath) {
 		gate = gateIdleCheck()
 	}

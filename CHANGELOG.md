@@ -30,6 +30,69 @@ version; anything else bumps the patch version.
   start. The app detects OpenWrt and its fix hints and `foxess-local
   doctor` name procd, `logread` and the init scripts instead of
   systemd.
+- `foxess-local backup` and `foxess-local restore`: the database,
+  tokens, certificates, settings and config in one file. A backup runs
+  while the service does; a restore checks the file first and replaces
+  everything or nothing. INSTALL.md shows a daily timer.
+- `[retention] audit_days` (default 365): activity log entries older
+  than this are deleted. 0 keeps them for ever, as before.
+- Saving the schedule no longer undoes a change made elsewhere in the
+  meantime: the web UI's save is refused and says so, with your edits
+  still on the page. API and MCP clients get the same by sending back
+  the schedule's new `revision` (`409 schedule_changed`); without it,
+  `PUT /schedule` works as before. With the inverter offline, a save
+  that carries one is refused instead of waiting to be sent.
+- `PUT /schedule` takes the schedule exactly as `GET /state` shows it.
+- Schedule profiles: save the Schedule page's windows under a name, and
+  switch between them there or from an automation (`POST
+  /schedule/profiles/{id}/apply`). Saving or changing a profile never
+  writes to the inverter; applying one replaces the whole schedule.
+  docs/home-assistant.md has an example. `GET /state` names the profile
+  the inverter holds (`schedule_profile`). Editing a profile opens a
+  page of its own, with a description field, and saves and applies in
+  one step. See D-041.
+- `GET /state` says the highest power the inverter accepts in a schedule
+  window (`identity.schedule_power`), so far for the KH10. A higher one
+  is refused before anything is written.
+
+### Changed
+
+- `installer-openwrt.sh` stamps the gate-files revision, so the "Gate
+  files" check works on OpenWrt, and a re-run re-applies a running gate
+  atomically instead of restarting it.
+- `installer-openwrt.sh` follows the v0.12 installer: a new install
+  needs a token to read, `ALLOW_NTP`/`ALLOW_DNS` in `gate.env` survive
+  a re-run, and the binary is checked against `SHA256SUMS` when present.
+- The gate scripts no longer need GNU grep (`grep -P`), so they run with
+  busybox.
+- `POST /api/v1/registers/read` now needs an expert token (was
+  installer). It still writes nothing, and a `full-read-only` token
+  still reads. `tools/probe-registers.sh` takes an expert token.
+- New installs need a token to read anything (`[access]
+  public_read_only = false`). Existing installs keep their setting.
+- The inverter's serial number needs a token, on the API and on the
+  live event stream. Home Assistant's foxess-control integration uses
+  it to recognise the inverter: give the integration a token.
+  Assistants connected over MCP never get it.
+- The installer checks the release's signature before it runs the
+  binary, so `SHA256SUMS` and `SHA256SUMS.minisig` must be next to it.
+  `--allow-unsigned` is for a binary you built yourself.
+- Live update streams are shared out: one device can no longer use up
+  every stream and lock out Home Assistant or your browser.
+- Updated libraries: SQLite (3.46 to a current version), TOML.
+- The gate no longer lets the inverter reach time servers (NTP) or this
+  machine's DNS resolver. The inverter needs neither, and each was a way
+  out of the gate. `ALLOW_NTP=1` or `ALLOW_DNS=1` in
+  `/etc/foxess-local/gate.env` brings one back. Existing installs get
+  this, and the gate rule below, by re-running the installer: the app
+  shows a "Gate files" warning until then.
+- The readiness line and `doctor` warn when the gate knows the inverter
+  by its address only (no MAC address): it then does not follow a
+  changed address and does not filter IPv6.
+
+- `[retention] raw_hours` counts from each record, not from the end of
+  its connection: a connection that stays up for weeks no longer keeps
+  all its raw data.
 
 ### Fixed
 
@@ -40,14 +103,65 @@ version; anything else bumps the patch version.
 - The 5-minute gate check no longer reports the inverter's DHCP to this
   machine as an off-allowlist flow (a false RULE-LOSS that re-applied
   the gate).
+- Clock keeping keeps its history across an update: the readings
+  behind the sub-second estimate and the daily drift, and the last
+  correction with where it landed. Before, the estimate and the drift
+  started again from nothing, the Clock keeping check forgot the last
+  correction and how many in a row it was, and the limit of one
+  correction an hour started again. If the last correction cannot be
+  read back, corrections wait and the check warns.
+- The Schedule and Inverter pages appear at once over a slow connection
+  or with many pages open. They used to stay on the previous page until
+  the service had answered.
+- Starting or ending a schedule override no longer undoes a schedule
+  change made in the FoxESS app or on the inverter in the last few
+  minutes.
+- Open pages and event-stream clients learn at once when only a window's
+  import or export limit changed.
+- A full or failing disk no longer loses what was waiting to be written.
+  Records wait in memory (up to 10,000) and are written once there is
+  room, and old raw data is discarded at once instead of within the
+  hour. One bad record no longer takes the rest of its batch with it.
+- Energy in the history uses the real time between samples. It assumed 5
+  seconds, but a poll takes longer, so it read too low. Only new history
+  is affected.
+- Stopping the service saves the last records of a connection that was
+  still open.
+- A malformed answer from the inverter can no longer crash the app. A
+  fault while handling a frame now ends that connection, which comes
+  back by itself, and is in the activity log.
+- The command that checks a download works with minisign 2, which looks
+  for the signature under another name.
+- Stopping the service now ends its background work and running
+  commands before the database closes: a stop at the wrong moment could
+  crash instead.
+- The service restarts by itself when its web server stops or when it is
+  stuck. Before, it could stay up without answering. The second needs
+  one installer re-run, for the updated service file.
+- Memory no longer grows with every closed connection and every failed
+  poll. Failed commands stay listed, the newest 256 of them. The
+  service is also limited to 60% of the machine's memory.
 
-### Changed
+### Security
 
-- `installer-openwrt.sh` stamps the gate-files revision, so the "Gate
-  files" check works on OpenWrt, and a re-run re-applies a running gate
-  atomically instead of restarting it.
-- The gate scripts no longer need GNU grep (`grep -P`), so they run with
-  busybox.
+- The installer no longer runs the installed app as root to read its
+  version. The app's own user can change that file, so a compromised app
+  could have gained root at the next installer run.
+- A problem report no longer contains token names, real dates, or IPv6
+  and MAC addresses in its event list.
+- The cloud simulator (off by default) gives out its web token only to
+  callers with the API key. Its writes are in the activity log, and are
+  refused while a schedule override is active.
+- Another device on your network can no longer pose as the inverter by
+  connecting to the inverter port (14431) on this machine. It could take
+  over the session, receive every command and feed in false readings.
+  The app refuses connections that did not come through the gate, and
+  the gate drops them.
+- `full` mode checks the exact shape of each cloud frame, not only how
+  it starts. A firmware push whose identifier looked like a settings
+  write could pass without a maintenance window.
+- Frames the policy blocks no longer influence how this app addresses
+  its own writes to the inverter.
 
 ## [v0.11.0] - 2026-12-27
 

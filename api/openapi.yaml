@@ -19,7 +19,7 @@ info:
 
     - **read-only** — the everyday reads, including the event stream.
     - **standard** — battery management: work mode, scheduler.
-    - **expert** — + meter compensation, tuning, the raw message log.
+    - **expert** — + meter compensation, tuning, the raw message log, register reads.
     - **installer** — + power limits, forward mode, maintenance window,
       token management.
 
@@ -43,6 +43,20 @@ info:
     Writes are synchronous and confirmed: the response carries the device's
     read-back value (rounding visible, e.g. export 4995 -> 5000). No read-back
     within the timeout yields `504 command_failed` with `applied: unknown`.
+
+    ## Concurrent changes
+
+    `PUT /schedule` replaces the whole table, so an edit of an older copy
+    would undo what another client, the FoxESS cloud or the inverter's own
+    panel changed since. To prevent that, send back the `revision` that came
+    with the schedule: read `GET /state`, change `schedule`, send it with its
+    `revision`. If the inverter's table is another one by then, the answer
+    is `409 schedule_changed` and nothing is written: read it again, redo
+    the change, send that. Without a `revision` the table is replaced
+    whatever it holds.
+
+    The other settings need none: each command sets only the values it
+    names, and `PUT /settings` only the keys it carries.
 servers:
   - url: /api/v1
     description: >-
@@ -444,11 +458,28 @@ paths:
         10..100, its min SoC on grid outside 0..100, or `fd_pwr_w` outside
         0..10500 -> `400 invalid_value` (the installer's ranges; below 10
         the inverter judges min SoC on grid, and a value it refuses is
-        `502 command_failed` with `inverter_exception`). A disabled group's values are not checked: it
+        `502 command_failed` with `inverter_exception`). Where
+        `identity.schedule_power` gives the inverter's own maximum, an
+        enabled group's `fd_pwr_w` above it is `400 invalid_value` too,
+        unless the group is unchanged from the schedule in `GET /state`.
+        A disabled group's values are not checked: it
         is written the way the cloud writes an unused group (00:00-00:00,
         self-use, max/min SoC 100/10, fd SoC 10, fd power 0), and the
         read-back shows that. The gateway replicates the device's full read-modify-write
         push including mirror blocks; that is an internal detail.
+
+        **Send `revision`** (from the schedule you changed) so that you do
+        not undo somebody else's change: the write happens only if the
+        inverter still holds that table, compared with a read just before
+        the write. Otherwise it is `409 schedule_changed`, nothing is
+        written, no write budget is spent, and `GET /state` has the current
+        table. The answer to a write with a `revision` carries the new one,
+        for the next edit. A repeat of a write that had already landed
+        succeeds. A `revision` that is not one is `400 invalid_value`.
+        With the inverter offline, a write with a `revision` is refused
+        (`503 inverter_offline`) and not queued; one without stays queued
+        for up to 5 minutes.
+
         **Write gate (C-008):** the inverter must be identified and the
         feature's register encoding trusted for it. Refusals: `501
         write_unsupported` (`reason` unmapped / not_supported: impossible),
@@ -482,7 +513,14 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientRole'
         '409':
-          $ref: '#/components/responses/CommandInFlight'
+          description: >-
+            The schedule is not the one `revision` names (`schedule_changed`,
+            nothing written), a command is in flight (`command_in_flight`),
+            or a plausibility check fails (`checks_failing`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '503':
           $ref: '#/components/responses/InverterOffline'
         '504':
@@ -553,7 +591,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientRole'
         '409':
-          description: Held by another token, no group, or unavailable (`override_held`, `override_no_group`, `override_unavailable`, `command_in_flight`)
+          description: Held by another token, no group, or unavailable (`override_held`, `override_no_group`, `override_unavailable`, `command_in_flight`), or the schedule kept changing while it was placed (`schedule_changed`, nothing written; try again)
           content:
             application/problem+json:
               schema:
@@ -594,9 +632,186 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          $ref: '#/components/responses/CommandInFlight'
+          description: A command is in flight (`command_in_flight`), or the schedule kept changing while the group was cleared (`schedule_changed`, nothing written; try again)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '429':
           $ref: '#/components/responses/TooManyWrites'
+        '502':
+          $ref: '#/components/responses/CommandFailed'
+        '503':
+          $ref: '#/components/responses/InverterOffline'
+        '504':
+          $ref: '#/components/responses/CommandFailed'
+  /schedule/profiles:
+    get:
+      tags: [Commands]
+      operationId: listScheduleProfiles
+      summary: The schedule profiles
+      description: >-
+        Named copies of the schedule (D-041), in the order they were
+        created. `GET /state` names the one the inverter holds
+        (`schedule_profile`).
+      x-required-role: read-only
+      responses:
+        '200':
+          description: Every profile, whole
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ScheduleProfile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Commands]
+      operationId: createScheduleProfile
+      summary: Save a schedule under a name
+      description: |
+        Nothing is written to the inverter. The groups are checked as `PUT
+        /schedule` checks them, and each enabled one must say everything:
+        its import and export limit and, on a force window, `after_cutoff`
+        and `pv` (`400 invalid_value` names what is missing). Groups 6-8
+        may leave out the limits and `pv` where the inverter does not
+        serve them. `vpp-discharge` is refused.
+
+        The groups of `GET /state`'s schedule can be sent as they are: the
+        window of a running schedule override is left out, and `pv` on a
+        window that is not a force window is dropped.
+
+        The `id` is made from the name and never changes. Names are unique,
+        whatever their case; at most 20 profiles are kept.
+      x-required-role: standard
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduleProfileRequest'
+      responses:
+        '201':
+          description: The profile as stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduleProfile'
+        '400':
+          $ref: '#/components/responses/InvalidValue'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+  /schedule/profiles/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      tags: [Commands]
+      operationId: replaceScheduleProfile
+      summary: Replace a schedule profile's name and groups
+      description: >-
+        As `POST /schedule/profiles`; the id stays. Nothing is written to
+        the inverter, also when it runs this profile: apply it again.
+      x-required-role: standard
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduleProfileRequest'
+      responses:
+        '200':
+          description: The profile as stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduleProfile'
+        '400':
+          $ref: '#/components/responses/InvalidValue'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Commands]
+      operationId: deleteScheduleProfile
+      summary: Delete a schedule profile
+      description: The inverter keeps its schedule.
+      x-required-role: standard
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /schedule/profiles/{id}/apply:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [Commands]
+      operationId: applyScheduleProfile
+      summary: Write a schedule profile to the inverter
+      description: |
+        Replaces the whole schedule and turns the scheduler on, as one
+        schedule write (its write gate, budget and answers are those of
+        `PUT /schedule`). A profile the inverter already holds is not
+        written, so a caller may ask again until the answer is `200`. It
+        can take up to 30 seconds.
+
+        Never queued: with no inverter session it is `503
+        inverter_offline`, before the schedule has been read (just after a
+        start) `503 schedule_unknown`. While a schedule override runs it is
+        `409 override_active`, with the time it ends in `until`. A table
+        that changed since the last poll is read and the write tried once
+        more, then `409 schedule_changed`. In all of these nothing was
+        written.
+      x-required-role: standard
+      responses:
+        '200':
+          description: The confirmed table (read-back)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Schedule'
+        '400':
+          $ref: '#/components/responses/InvalidValue'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: >-
+            A schedule override runs (`override_active`), a command is in
+            flight (`command_in_flight`), the schedule kept changing
+            (`schedule_changed`), or a plausibility check fails
+            (`checks_failing`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyWrites'
+        '501':
+          $ref: '#/components/responses/WriteUnsupported'
         '502':
           $ref: '#/components/responses/CommandFailed'
         '503':
@@ -939,14 +1154,14 @@ paths:
     post:
       tags: [Commands]
       operationId: readRegisters
-      summary: Read a raw Modbus register block (installer probe)
+      summary: Read a raw Modbus register block (expert probe)
       description: |
         Reads one block through the command gateway — fn 3 (holding) or
         4 (input), 1..125 registers — and returns the device's values in
         address order. Writes nothing. An unsupported register answers
         with a Modbus exception, reported as 502 command_failed with the
         exception code in the detail. Audited like every command.
-      x-required-role: installer
+      x-required-role: expert
       x-full-read-only: true
       requestBody:
         required: true
@@ -2353,6 +2568,19 @@ components:
             - $ref: '#/components/schemas/ScheduleOverride'
             - type: 'null'
           description: The active schedule override (`PUT /schedule/override`); null when none.
+        schedule_profile:
+          oneOf:
+            - type: object
+              required: [id, name]
+              properties:
+                id: { type: string }
+                name: { type: string }
+            - type: 'null'
+          description: >-
+            The schedule profile whose windows the inverter holds, a running
+            override's window left out; null when none matches, the scheduler
+            is off or the schedule has not been read. Worked out from the
+            schedule: whoever changes it, this follows.
         present:
           type: object
           required: [pv, meter2]
@@ -2500,6 +2728,9 @@ components:
       properties:
         sn:
           type: string
+          description: >-
+            Empty for a request without a token: it identifies the
+            installation.
         model:
           type: string
           examples: [KH10]
@@ -2535,6 +2766,29 @@ components:
             three firmware versions), e.g. `kh10-fw1.73`; null for any other
             model or firmware. Only a verified profile's register meanings
             are proven by captured cloud writes.
+        schedule_power:
+          $ref: '#/components/schemas/SchedulePower'
+    SchedulePower:
+      type: object
+      description: >-
+        The highest `fd_pwr_w` this inverter accepts in a schedule group.
+        Absent while unknown: the inverter is not identified yet, or no
+        value is confirmed for its model. A fixed property of the device:
+        its rated power can differ, and the current power limit, export
+        limit, temperature or SoC do not change it.
+      required: [max_w, source]
+      properties:
+        max_w:
+          type: integer
+          minimum: 1
+          description: Watts.
+        source:
+          type: string
+          enum: [device, model, installer]
+          description: >-
+            Read from the inverter, from the table of known models, or set
+            by the installer. Always `model` so far; the others are
+            reserved.
     WriteOverride:
       type: object
       required: [granted, device, grant]
@@ -2940,7 +3194,10 @@ components:
           type: integer
           minimum: 0
           maximum: 10500
-          description: The force window's power (W). Force modes only (required there).
+          description: >-
+            The force window's power (W). Force modes only (required
+            there). At most `identity.schedule_power.max_w` where that is
+            known.
         export_limit_w:
           type: integer
           minimum: 0
@@ -3013,6 +3270,15 @@ components:
           maxItems: 8
           items:
             $ref: '#/components/schemas/ScheduleGroup'
+        revision:
+          type: string
+          description: >-
+            Names this content of the schedule (opaque; the same content has
+            the same revision). Send back the one that came with the schedule
+            you changed: the write is refused with 409 schedule_changed when
+            the inverter's schedule is another one by then. Leave it out to
+            replace whatever the inverter holds. Absent from GET /state until
+            the whole table has been read.
     ScheduleGroup:
       type: object
       required: [index, enabled, start, end, work_mode, max_soc_pct, min_soc_on_grid_pct, fd_soc_pct, fd_pwr_w]
@@ -3065,14 +3331,16 @@ components:
           description: >-
             Force-charge/force-discharge power limit, watts. On a force-charge
             group, 0 means no charging from the grid (the FoxESS app's "charge
-            from grid" off writes 0; on writes the power back).
+            from grid" off writes 0; on writes the power back). The
+            inverter's own maximum, where known, is
+            `identity.schedule_power.max_w`.
         default:
           type: boolean
           readOnly: true
           description: >-
-            The default group (GET only): the enabled 00:00–23:59 group, the
-            FoxESS app's "remaining time" mode — what runs outside every other
-            window.
+            The default group: the enabled 00:00–23:59 group, the FoxESS
+            app's "remaining time" mode — what runs outside every other
+            window. PUT /schedule ignores it.
         after_cutoff:
           type: string
           enum: [standby, self-use]
@@ -3109,8 +3377,49 @@ components:
             Force groups: whether the group charges (force charge) or
             discharges with solar. Absent until read, or while the held word
             is outside 0 / 20000 (no boolean value representable). PUT
-            /schedule sets it on a force window; absent keeps what the
+            /schedule sets it on a force window (another window may only
+            repeat what the inverter holds); absent keeps what the
             inverter holds.
+    ScheduleProfile:
+      type: object
+      description: A named copy of the schedule. A group that is off is stored as an unused one.
+      required: [id, name, groups]
+      properties:
+        id:
+          type: string
+          description: Made from the name when the profile was created; a rename keeps it.
+        name:
+          type: string
+        description:
+          type: string
+          description: The owner's notes on the profile; absent when none were given. Never part of the schedule.
+        groups:
+          type: array
+          minItems: 8
+          maxItems: 8
+          items:
+            $ref: '#/components/schemas/ScheduleGroup'
+    ScheduleProfileRequest:
+      type: object
+      required: [name, groups]
+      properties:
+        id:
+          type: string
+          description: Ignored, so that a profile can be sent back as read.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+        description:
+          type: string
+          maxLength: 500
+          description: Notes on the profile; omitted clears them.
+        groups:
+          type: array
+          minItems: 8
+          maxItems: 8
+          items:
+            $ref: '#/components/schemas/ScheduleGroup'
     FrameDirection:
       type: string
       enum: [inverter-to-cloud, cloud-to-inverter]
@@ -3685,7 +3994,7 @@ components:
           minItems: 1
           items:
             type: string
-            enum: [work-mode, limits, meter-compensation, schedule, forward-mode, identity, write-budget, active-mode]
+            enum: [work-mode, limits, meter-compensation, schedule, forward-mode, identity, write-budget, active-mode, schedule-profiles]
         state:
           $ref: '#/components/schemas/State'
     ConnectionEvent:
@@ -3768,6 +4077,7 @@ components:
             - not_found
             - invalid_value
             - schedule_overlap
+            - schedule_changed
             - command_in_flight
             - conflict
             - inverter_offline
@@ -3797,6 +4107,7 @@ components:
             - host_clock_unsynced
             - notice_rate
             - notices_unavailable
+            - override_active
             - override_held
             - override_no_group
             - override_unavailable
@@ -3812,6 +4123,10 @@ components:
           type: string
           format: date-time
           description: Present on write_budget — when the next write to the setting is allowed.
+        until:
+          type: string
+          format: date-time
+          description: Present on override_active — when the running schedule override ends.
         reason:
           type: string
           enum: [unmapped, not_supported]

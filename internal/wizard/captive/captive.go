@@ -1,4 +1,4 @@
-// Package captive runs the hotspot's captive portal (design D-031,
+// Package captive runs the hotspot's captive portal (design D-038,
 // spike S1): the wizard's own dnsmasq, bound to the hotspot address
 // only, hands out leases and answers every name with the hotspot's
 // non-private second address (netmgr.CaptiveAddr); port-80 listeners on

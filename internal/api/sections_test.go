@@ -16,7 +16,11 @@ func TestSectionsOf(t *testing.T) {
 		{[]int{41000}, []string{"work-mode"}},
 		{[]int{41021, 41022, 41027}, []string{"limits"}},
 		{[]int{41029, 41000}, []string{"work-mode", "meter-compensation"}},
-		{[]int{48000, 48010, 48089}, []string{"schedule"}},
+		{[]int{48000, 48010, 48089}, []string{SectionSchedule}},
+		{[]int{57001}, []string{SectionSchedule}}, // group 1's import limit
+		{[]int{57354}, []string{SectionSchedule}}, // group 8's export limit
+		{[]int{57106}, []string{SectionSchedule}}, // group 3's from-PV power
+		{[]int{57000, 57005, 57049, 57400}, nil},
 		{[]int{30000, 30017}, []string{"identity"}},
 		{[]int{31000, 31001, 41012}, nil},
 	}

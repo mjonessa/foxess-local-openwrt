@@ -334,7 +334,7 @@ const (
 )
 
 // ReadyInverterConnected is the readiness check for live inverter
-// readings. The OpenStick wizard reads it (D-031).
+// readings. The OpenStick wizard reads it (D-038).
 const ReadyInverterConnected = "inverter_connected"
 
 // Check is one line of the setup checklist or the readiness report: a

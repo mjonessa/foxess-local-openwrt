@@ -128,6 +128,9 @@ type Server struct {
 	noInverter func() bool
 	// clockKeeping is the clock syncer's state (WithClockKeeping).
 	clockKeeping func() siteclock.Status
+	// powerFor is a model's maximum schedule power (nil: the table of
+	// known models; tests set one below the general bound).
+	powerFor func(model string) *SchedulePower
 	// manualClockRetryGap is how long POST /clock/set waits between
 	// refusals while the gateway holds the slot behind a poll.
 	manualClockRetryGap time.Duration
@@ -174,14 +177,20 @@ type Server struct {
 	// on first use (wakeChan): a goroutine waiting on a channel made
 	// outside its synctest bubble stops the bubble's virtual time, and
 	// the e2e tests build the server before the bubble starts.
-	ovMu    sync.Mutex
-	ovWakeM sync.Mutex
-	ovWake  chan struct{}
+	ovMu sync.Mutex
+	// profMu guards the schedule profiles (D-041), kept once read.
+	profMu     sync.Mutex
+	profiles   []ScheduleProfile
+	profLoaded bool
+	ovWakeM    sync.Mutex
+	ovWake     chan struct{}
 	// notices queues automations' notices (D-030; WithNotifier); nil:
 	// not offered. noticeSent is each token's sends in the last hour.
 	notices NoticeSender
 	// clockEst is the inverter clock's sub-second estimate (nil: none)
-	clockEst   ClockEstimator
+	clockEst ClockEstimator
+	// workers are the command workers still running (WaitCommands)
+	workers    sync.WaitGroup
 	noticeMu   sync.Mutex
 	noticeSent map[string][]time.Time
 }
@@ -259,7 +268,7 @@ func New(st *store.Store, gw *gateway.Gateway, maint MaintenanceState, tok *Toke
 	s.handle(mux, "GET /api/v1/history", s.protectDashboard(s.handleHistory))
 	s.handle(mux, "GET /api/v1/power/average", s.protectDashboard(s.handlePowerAverage))
 	s.commandRoutes(mux)
-	s.handle(mux, "POST /api/v1/registers/read", s.protectRead(RoleInstaller, s.handleRegistersRead))
+	s.handle(mux, "POST /api/v1/registers/read", s.protectRead(RoleExpert, s.handleRegistersRead))
 	s.handle(mux, "GET /api/v1/forward-mode", s.protectDashboard(s.handleGetForwardMode))
 	s.handle(mux, "PUT /api/v1/forward-mode", s.protect(RoleInstaller, s.handlePutForwardMode))
 	s.handle(mux, "GET /api/v1/audit", s.protect(RoleReadOnly, s.handleAudit))
@@ -289,6 +298,7 @@ func (s *Server) commandRoutes(mux *http.ServeMux) {
 	s.handle(mux, "GET /api/v1/schedule/override", s.protect(RoleReadOnly, s.handleOverrideGet))
 	s.handle(mux, "PUT /api/v1/schedule/override", s.protect(RoleStandard, s.handleOverridePut))
 	s.handle(mux, "DELETE /api/v1/schedule/override", s.protect(RoleStandard, s.handleOverrideDelete))
+	s.profileRoutes(mux)
 	s.handle(mux, "GET /api/v1/notices", s.protect(RoleReadOnly, s.handleNoticesGet))
 	s.handle(mux, "GET /api/v1/battery/full-charges", s.protect(RoleReadOnly, s.handleFullCharges))
 	s.handle(mux, "POST /api/v1/notices", s.protect(RoleStandard, s.handleNoticePost))
@@ -476,6 +486,8 @@ type problem struct {
 	// InverterException: command_failed because the inverter refused a
 	// write — its Modbus exception code.
 	InverterException *int `json:"inverter_exception,omitempty"`
+	// Until: override_active — when the running override ends.
+	Until *time.Time `json:"until,omitempty"`
 }
 
 // fieldError is one 400 detail (the spec's errors[] entries).

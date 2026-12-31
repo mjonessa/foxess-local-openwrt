@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 )
@@ -63,9 +64,29 @@ func flushReplay(write func(Event) bool, resync bool, resyncID int64, replay []E
 	return true
 }
 
-func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, _ Token) {
+// viewerOf identifies a stream's peer by its connection, never by a
+// header it could make up.
+func viewerOf(r *http.Request, tk Token) Viewer {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	return Viewer{Addr: host, Public: tk.ID == publicToken.ID}
+}
+
+// publicEvent is ev as a peer without a token may see it: a config
+// event carries the whole state, the inverter's serial number included.
+func publicEvent(ev Event) Event {
+	if ce, ok := ev.Data.(ConfigEvent); ok {
+		ce.State = ce.State.withoutSerial()
+		ev.Data = ce
+	}
+	return ev
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, tk Token) {
 	last, wantReplay := lastEventID(r)
-	sub, replay, resync, resyncID := s.bus.Connect(last, wantReplay)
+	sub, replay, resync, resyncID := s.bus.Connect(viewerOf(r, tk), last, wantReplay)
 	if sub == nil {
 		w.Header().Set("Retry-After", "30")
 		writeProblem(w, http.StatusServiceUnavailable, problem{
@@ -94,6 +115,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, _ Token) {
 	}
 	if flusher != nil {
 		flusher.Flush()
+	}
+	if tk.ID == publicToken.ID {
+		send := write
+		write = func(ev Event) bool { return send(publicEvent(ev)) }
 	}
 	if !flushReplay(write, resync, resyncID, replay) {
 		return

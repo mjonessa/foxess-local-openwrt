@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"foxesslocal/internal/gateway"
+	"foxesslocal/internal/schedule"
 )
 
 // commandResponse is one terminal outcome of a synchronous write:
@@ -25,6 +26,7 @@ type commandResponse struct {
 	body       any
 	retryAfter time.Duration // > 0: a Retry-After header (write_budget)
 	err        error         // the gateway refusal, if Submit failed
+	conflict   bool          // refused: the schedule had changed (schedule_changed)
 }
 
 // commandAuditDetail is the /audit row for one operator command (the
@@ -127,14 +129,43 @@ func (s *Server) handleLimits(w http.ResponseWriter, r *http.Request, tk Token) 
 
 // handleSchedule is PUT /schedule (spec setSchedule): the 8-group
 // table, validated at the API level (window + containment overlap)
-// before the gateway push.
+// before the gateway push. With a revision, the gateway writes only over
+// that table (D-039).
 func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token) {
 	var req scheduleRequest
 	if err := readBody(r, &req); err != nil {
 		writeProblem(w, http.StatusBadRequest, badField("body", err.Error()))
 		return
 	}
+	held, _, err := s.storedSchedule()
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	// the table alone omits the window limits and PV use: without the
+	// parameter blocks every held limit would read "none"
+	s.groupParams(held.Groups)
+	dropHeldPV(req.Groups, held.Groups)
+	power, err := s.schedulePower()
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	if power != nil {
+		if p := overSchedulePower(req.Groups, held.Groups, power.MaxW); p != nil {
+			if req.staleAgainst(held) {
+				// the group may be as the client read it: it must read again
+				writeProblem(w, http.StatusConflict, scheduleChanged("the schedule has changed since it was read; nothing was written"))
+				return
+			}
+			writeProblem(w, http.StatusBadRequest, *p)
+			return
+		}
+	}
 	params, readBack, p := validateSchedule(req)
+	if p == nil {
+		p = checkRevision(req)
+	}
 	if p == nil {
 		p = s.checkHeldModes(req)
 	}
@@ -145,10 +176,7 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 	// the audit row names what the save changed, not just the registers
 	// it wrote: diff against the table the store knew before the write
 	summary := "schedule push (48000 enabled, 48010 x80)"
-	if held, _, err := s.storedSchedule(); err == nil && len(held.Groups) > 0 {
-		// the table alone omits the window export limits: the diff needs
-		// them from the parameter block, or every held limit reads "none"
-		s.groupParams(held.Groups)
+	if len(held.Groups) > 0 {
 		if d := scheduleChangeSummary(held, readBack, req.Groups); d != "" {
 			summary = "schedule push: " + d
 		}
@@ -156,8 +184,18 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 	resp := s.runCommand(r, tk, gateway.Command{
 		Kind:   gateway.KindSchedule,
 		Params: params,
-	}, summary, readBack)
+		Expect: req.expect(),
+	}, summary, withRevision(readBack))
 	s.writeCommand(w, resp)
+}
+
+// withRevision is a schedule's read-back with the revision it was
+// written as (none for a write that expected none).
+func withRevision(sched Schedule) func(gateway.Result) any {
+	return func(res gateway.Result) any {
+		sched.Revision = res.Revision
+		return sched
+	}
 }
 
 // runCommand executes one synchronous write (C-003: the gateway is the
@@ -167,7 +205,8 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request, tk Token
 // the client went away (the worker still completes the audit).
 func (s *Server) runCommand(r *http.Request, tk Token, cmd gateway.Command, summary string, readBack any) commandResponse {
 	done := make(chan workerOut, 1)
-	go s.commandWorker(r.Context(), tk, cmd, summary, done)
+	ctx := r.Context()
+	s.workers.Go(func() { s.commandWorker(ctx, tk, cmd, summary, done) })
 	select {
 	case out := <-done:
 		return s.commandOutcome(out, tk, summary, readBack)
@@ -199,28 +238,7 @@ func (s *Server) commandOutcome(out workerOut, tk Token, summary string, readBac
 		}
 		return commandResponse{status: http.StatusOK, body: readBack}
 	case out.waitErr == nil && (out.res.Status == gateway.StatusFailed || out.res.Status == gateway.StatusExpired):
-		// The device read back a contradiction (failed) or the
-		// gateway's TTL elapsed (expired): the command is confirmed
-		// not applied — report the real detail, not a timeout.
-		detail := out.res.Detail
-		if detail == "" {
-			detail = "the command expired before the device read back"
-		}
-		p := problem{
-			Title:   "Command failed",
-			Code:    "command_failed",
-			Applied: confirmedNo,
-			Detail:  detail,
-		}
-		if rf := out.res.Refused; rf != nil {
-			// the inverter refused a write: its exception code; a paced
-			// write phase may have landed earlier frames
-			p.InverterException = &rf.Code
-			if rf.Applied > 0 {
-				p.Applied = confirmedPartial
-			}
-		}
-		return commandResponse{status: http.StatusBadGateway, body: p}
+		return failedResponse(out.res)
 	default:
 		return commandResponse{status: http.StatusGatewayTimeout, body: problem{
 			Title:   "Command failed",
@@ -231,6 +249,35 @@ func (s *Server) commandOutcome(out workerOut, tk Token, summary string, readBac
 	}
 }
 
+// failedResponse is the answer for a command that ended without being
+// applied: its schedule had changed (Command.Expect), the device read
+// back a contradiction (failed) or the gateway's TTL elapsed (expired).
+// It reports the real detail, not a timeout.
+func failedResponse(res gateway.Result) commandResponse {
+	if res.Conflict {
+		return commandResponse{status: http.StatusConflict, conflict: true, body: scheduleChanged(res.Detail)}
+	}
+	detail := res.Detail
+	if detail == "" {
+		detail = "the command expired before the device read back"
+	}
+	p := problem{
+		Title:   "Command failed",
+		Code:    "command_failed",
+		Applied: confirmedNo,
+		Detail:  detail,
+	}
+	if rf := res.Refused; rf != nil {
+		// the inverter refused a write: its exception code; a paced
+		// write phase may have landed earlier frames
+		p.InverterException = &rf.Code
+		if rf.Applied > 0 {
+			p.Applied = confirmedPartial
+		}
+	}
+	return commandResponse{status: http.StatusBadGateway, body: p}
+}
+
 // workerOut is one terminal outcome of the command worker.
 type workerOut struct {
 	submitErr error
@@ -238,6 +285,11 @@ type workerOut struct {
 	res       gateway.Result
 	waitErr   error
 }
+
+// WaitCommands waits for the commands still running: a worker outlives
+// its request, and its last act is the audit row. The host calls it
+// after the HTTP server has stopped, before it closes the store.
+func (s *Server) WaitCommands() { s.workers.Wait() }
 
 // commandWorker runs the submit → read-back → audit sequence for one
 // command. The context is detached from the request (the client going
@@ -274,8 +326,46 @@ func (s *Server) commandWorker(ctx context.Context, tk Token, cmd gateway.Comman
 	if out.waitErr == nil {
 		confirmed = confirmedOf(out.res)
 	}
+	s.recordConflict(out.res)
 	s.auditCommand(tk, auditSummary(summary, out.res), confirmed)
 	done <- out
+}
+
+// recordConflict keeps the table that caused a conflict in the store, as
+// a settings poll would: the next GET /state has it instead of the one
+// last polled. A register recorded since the reads began (a cloud write)
+// is newer and stays. A register the inverter no longer serves is
+// forgotten, whatever the command's outcome. Nothing else is kept: an
+// installer's read may be of input registers, another address space.
+func (s *Server) recordConflict(res gateway.Result) {
+	if len(res.Unreadable) > 0 {
+		s.st.ForgetRegisters(res.Unreadable)
+		s.publishState(SectionSchedule) // the revision leaves them out now
+	}
+	if !res.Conflict {
+		return
+	}
+	for regs := res.Registers; len(regs) > 0; {
+		vals := []uint16{regs[0].Value}
+		for len(vals) < len(regs) && int(regs[len(vals)].Addr) == int(regs[0].Addr)+len(vals) {
+			vals = append(vals, regs[len(vals)].Value)
+		}
+		s.st.RecordRegistersAsOf(res.SentAt, int(regs[0].Addr), vals)
+		regs = regs[len(vals):]
+	}
+}
+
+// simToken is the simulator's client in the audit log: it holds the
+// simulator's API key, not a token.
+var simToken = Token{ID: "sim", Name: "simulator", Role: RoleStandard}
+
+// AuditSim records a simulator write like an API command.
+func (s *Server) AuditSim(summary string, res gateway.Result, waitErr error) {
+	confirmed := confirmedUnknown
+	if waitErr == nil {
+		confirmed = confirmedOf(res)
+	}
+	s.auditCommand(simToken, auditSummary(summary, res), confirmed)
 }
 
 // confirmedOf is the audit row's confirmation of a Wait result.
@@ -455,6 +545,38 @@ func limitsSummary(body limitsRequest) string {
 type scheduleRequest struct {
 	Enabled bool               `json:"enabled"`
 	Groups  []scheduleGroupReq `json:"groups"`
+	// Revision is the table's this one was made from (GET /state's
+	// schedule.revision). Absent: replace whatever the inverter holds.
+	Revision *string `json:"revision"`
+}
+
+// expect is the request's revision for the gateway ("": none).
+func (r scheduleRequest) expect() string {
+	if r.Revision == nil {
+		return ""
+	}
+	return *r.Revision
+}
+
+// staleAgainst reports whether the request names another table than the
+// stored one.
+func (r scheduleRequest) staleAgainst(held Schedule) bool {
+	rev := r.expect()
+	return gateway.ValidRevision(rev) && held.Revision != "" && rev != held.Revision
+}
+
+// scheduleChanged is the 409 for a write made from another table.
+func scheduleChanged(detail string) problem {
+	return problem{Title: "Schedule changed", Code: "schedule_changed", Applied: confirmedNo, Detail: detail}
+}
+
+// checkRevision refuses a revision that is not one: a client that sends
+// one means its write to be guarded.
+func checkRevision(req scheduleRequest) *problem {
+	if req.Revision == nil || gateway.ValidRevision(*req.Revision) {
+		return nil
+	}
+	return badFieldPtr("revision", "not a revision: send schedule.revision from GET /state, or leave it out to replace whatever the inverter holds")
 }
 
 // scheduleGroupReq is one spec ScheduleGroup (the request form).
@@ -484,6 +606,61 @@ type scheduleGroupReq struct {
 	// PV is the window's from-PV power flag (57000+50·(k−1) r6:
 	// true = 20000, false = 0). Absent keeps what the inverter holds.
 	PV *bool `json:"pv,omitempty"`
+	// Default is read-only: taken, and ignored, so that a schedule can be
+	// sent back as GET /state shows it.
+	Default *bool `json:"default,omitempty"`
+}
+
+// dropHeldPV leaves out the from-PV flag of a window that takes none when
+// it only repeats what the inverter holds: a schedule sent back as it was
+// read changes nothing there. A changed one is still refused.
+func dropHeldPV(groups []scheduleGroupReq, held []ScheduleGroup) {
+	for i := range groups {
+		g := &groups[i]
+		if g.PV == nil || isForceMode(g.WorkMode) || i >= len(held) || held[i].PV == nil {
+			continue
+		}
+		if *g.PV == *held[i].PV {
+			g.PV = nil
+		}
+	}
+}
+
+// overSchedulePower refuses an enabled group above the inverter's maximum
+// power, unless it stands as the inverter holds it: a client sends the
+// whole table, and an owner's group must not block every other edit.
+func overSchedulePower(groups []scheduleGroupReq, held []ScheduleGroup, maxW int) *problem {
+	for i, g := range groups {
+		if !g.Enabled || g.FdPwrW <= maxW || i < len(held) && g.sameAs(held[i]) {
+			continue
+		}
+		return badFieldPtr(fmt.Sprintf("groups[%d].fd_pwr_w", i), overPowerText(maxW))
+	}
+	return nil
+}
+
+func overPowerText(maxW int) string {
+	return fmt.Sprintf("must be in 0..%d (the most this inverter accepts)", maxW)
+}
+
+// sameAs reports whether g asks for the group as it is held (an absent
+// field keeps what is held).
+func (g scheduleGroupReq) sameAs(held ScheduleGroup) bool {
+	return g.Enabled == held.Enabled && g.Start == held.Start && g.End == held.End && g.WorkMode == held.WorkMode &&
+		g.MaxSocPct == held.MaxSocPct && g.MinSocOnGridPct == held.MinSocOnGridPct &&
+		g.FdSocPct == held.FdSocPct && g.FdPwrW == held.FdPwrW &&
+		keeps(g.ImportLimitW, held.ImportLimitW) && keeps(g.ExportLimitW, held.ExportLimitW) &&
+		keeps(g.AfterCutoff, held.AfterCutoff) && keeps(g.PV, held.PV)
+}
+
+// keeps reports whether an optional field leaves the held value alone.
+func keeps[T comparable](sent, held *T) bool {
+	return sent == nil || held != nil && *sent == *held
+}
+
+// isForceMode: the modes with an after-cutoff action and a from-PV flag.
+func isForceMode(mode string) bool {
+	return mode == workModeForceCharge || mode == workModeForceDischarge || mode == workModeVPPDischarge
 }
 
 // exportLimitNone is a window's "no export limit" (the cloud's value).
@@ -532,7 +709,7 @@ type scheduleWindow struct {
 
 // scheduleGroups is the 48010 group count (the spec's Schedule.groups
 // fixed size).
-const scheduleGroups = 8
+const scheduleGroups = schedule.Groups
 
 // hhmmZero is the normalized zero time for unused groups.
 const hhmmZero = "00:00"
@@ -874,7 +1051,7 @@ func importParam(prefix string, k int, imp *int, params map[gateway.Param]int, o
 // held words — a VPP window can hold a from-PV word outside 0 / 20000
 // (greptile P1, 2026-12-20).
 func afterCutoffPVParam(prefix string, k int, g scheduleGroupReq, params map[gateway.Param]int) *problem {
-	force := g.WorkMode == workModeForceCharge || g.WorkMode == workModeForceDischarge || g.WorkMode == workModeVPPDischarge
+	force := isForceMode(g.WorkMode)
 	if g.AfterCutoff != nil && !force {
 		return badFieldPtr(prefix+".after_cutoff", "only force-charge, force-discharge and VPP discharge windows accept it")
 	}

@@ -11,7 +11,9 @@ import (
 // once: a few rows a week, each the only record of its charge (the
 // snapshots it came from are pruned with the raw frames).
 func (s *Store) RecordFullCharge(ep fullcharge.Episode) error {
-	s.checkOpen("RecordFullCharge")
+	if !s.checkOpen("RecordFullCharge") {
+		return nil
+	}
 	var in sql.NullInt64
 	if ep.ChargeIn >= 0 {
 		in = sql.NullInt64{Int64: int64(ep.ChargeIn), Valid: true}

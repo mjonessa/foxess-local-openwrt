@@ -1,11 +1,72 @@
 package store
 
 import (
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/nicois/prox/pkg/capture"
 )
+
+// TestRecordRegistersAsOf: a read taken at an earlier time fills in what
+// it is newer than and nothing else, in memory and in the database, even
+// when the newer value reaches the database first.
+func TestRecordRegistersAsOf(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	s, err := Open(path, testVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RecordRegisters(testBase, 48010, []uint16{1, 1, 1})
+	s.RecordRegisters(testBase.Add(1500*time.Millisecond), 48011, []uint16{7})
+	var announced []int
+	s.OnRegisterReadChange(func(addrs []int) { announced = append(announced, addrs...) })
+	s.RecordRegistersAsOf(testBase.Add(time.Second), 48010, []uint16{2, 2, 2})
+	if !slices.Equal(announced, []int{48010, 48012}) {
+		t.Errorf("announced %v, want the two it changed", announced)
+	}
+	for range 2 {
+		for addr, want := range map[int]int{48010: 2, 48011: 7, 48012: 2} {
+			if v, _, ok, err := s.RegisterRead(addr); err != nil || !ok || v != want {
+				t.Errorf("@%d: %d %v %v, want %d", addr, v, ok, err, want)
+			}
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if s, err = Open(path, testVersion); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = s.Close()
+}
+
+// TestForgetRegisters: a forgotten register is unknown at once, and
+// still is after a restart; the others stay.
+func TestForgetRegisters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	s, err := Open(path, testVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RecordRegisters(testBase, 57250, []uint16{2, 1, 34464})
+	s.ForgetRegisters([]int{57250, 57251})
+	for range 2 {
+		for addr, want := range map[int]bool{57250: false, 57251: false, 57252: true} {
+			if _, _, ok, err := s.RegisterRead(addr); err != nil || ok != want {
+				t.Errorf("@%d: known %v (%v), want %v", addr, ok, err, want)
+			}
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if s, err = Open(path, testVersion); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = s.Close()
+}
 
 // TestRecordRegistersLatest: a register block read lands per address;
 // a later read of the same address replaces the earlier one.

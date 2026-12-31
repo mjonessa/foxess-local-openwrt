@@ -95,6 +95,57 @@ type fakeInverter struct {
 	// refuse: a write starting at this register is answered with this
 	// Modbus exception code (refuseWrite).
 	refuse map[int]byte
+	// wrote: called with each write, which cur then keeps (follow; nil:
+	// writes are acknowledged and forgotten).
+	wrote func(addr int, vals []uint16)
+	// noRead: a read starting at this register is refused (refuseRead).
+	noRead map[int]bool
+}
+
+// refuseRead makes the inverter answer a read at addr with exception 2.
+func (f *fakeInverter) refuseRead(addr int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.noRead = map[int]bool{addr: true}
+}
+
+// follow makes the inverter keep what is written to it, and tells f
+// (production's store follows the frames of its own writes).
+func (f *fakeInverter) follow(wrote func(addr int, vals []uint16)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.wrote = wrote
+}
+
+// setReg changes a register on the inverter itself: the app learns of it
+// only by reading.
+func (f *fakeInverter) setReg(addr, v int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cur[addr] = v
+}
+
+func (f *fakeInverter) reg(addr int) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cur[addr]
+}
+
+// keep applies an acknowledged fn10 write (follow).
+func (f *fakeInverter) keep(mb frame.Modbus) {
+	f.mu.Lock()
+	wrote := f.wrote
+	if wrote == nil {
+		f.mu.Unlock()
+		return
+	}
+	vals := make([]uint16, mb.Count)
+	for i := range vals {
+		vals[i] = uint16(mb.Data[2*i])<<8 | uint16(mb.Data[2*i+1])
+		f.cur[mb.Addr+i] = int(vals[i])
+	}
+	f.mu.Unlock()
+	wrote(mb.Addr, vals)
 }
 
 // defaultRegisters is the device's current state: the live capture's
@@ -136,12 +187,16 @@ func (f *fakeInverter) echo(fr frame.Frame) []byte {
 		return nil
 	}
 	f.mu.Lock()
-	cur, corrupt := f.cur, f.corruptFn06
+	corrupt := f.corruptFn06
 	if corrupt {
 		f.corruptFn06 = false
 	}
 	code, refused := f.refuse[mb.Addr]
+	noRead := f.noRead[mb.Addr]
 	f.mu.Unlock()
+	if noRead && mb.Fn == 0x03 {
+		return []byte{0x01, mb.Fn | 0x80, 2}
+	}
 	if refused && (mb.Fn == 0x06 || mb.Fn == 0x10) {
 		return []byte{0x01, mb.Fn | 0x80, code}
 	}
@@ -153,7 +208,7 @@ func (f *fakeInverter) echo(fr frame.Frame) []byte {
 		//nolint:gosec // G115: byte count is 2×registers, bounded.
 		p[2] = byte(2 * mb.Count)
 		for i := range mb.Count {
-			copy(p[3+2*i:], u16BE(cur[mb.Addr+i]))
+			copy(p[3+2*i:], u16BE(f.reg(mb.Addr+i)))
 		}
 		return p
 	case 0x06:
@@ -163,6 +218,7 @@ func (f *fakeInverter) echo(fr frame.Frame) []byte {
 		}
 		return append([]byte{0x01, 0x06}, append(u16BE(mb.Addr), u16BE(val)...)...)
 	case 0x10:
+		f.keep(mb)
 		return append([]byte{0x01, 0x10}, append(u16BE(mb.Addr), u16BE(mb.Count)...)...)
 	}
 	return nil
@@ -440,6 +496,15 @@ func newHarnessWith(t *testing.T, gated bool) *harness {
 	h.srv = New(st, gw, h.mnt, tok, h.fwd, h.bus, clk.get, WithSynAck(h.syn))
 	h.h = h.srv
 	return h
+}
+
+// seedRegs puts registers on the inverter and in the store, as a poll
+// would have read them.
+func (h *harness) seedRegs(ts time.Time, addr int, vals []uint16) {
+	for i, v := range vals {
+		h.inv.setReg(addr+i, int(v))
+	}
+	h.st.RecordRegisters(ts, addr, vals)
 }
 
 // do issues one request. role "" = unauthenticated; any other role uses

@@ -38,7 +38,7 @@ const (
 	// KindSchedule replaces the 8-group table (read-modify-write push).
 	KindSchedule CommandKind = "schedule"
 	// KindRead reads a register block (fn03 holding / fn04 input) and
-	// writes nothing — the live-value poller and the installer probe.
+	// writes nothing — the live-value poller and the register probe.
 	KindRead CommandKind = "read"
 )
 
@@ -79,6 +79,10 @@ type Command struct {
 	Kind   CommandKind
 	Params map[Param]int // the kind's parameters (params.go)
 	Origin string
+	// Expect (KindSchedule; "" = none) is the ScheduleRevision of the
+	// table the command was made from: when the inverter's table is
+	// another one by now, nothing is written (Result.Conflict).
+	Expect string
 }
 
 // RegisterValue is one Modbus register read (address, value).
@@ -205,10 +209,32 @@ func (g *Gateway) SetFlow(connID string) {
 		return
 	}
 	if g.rt != nil {
-		g.failCommandLocked(g.rt, "flow lost")
+		g.failCommandLocked(g.rt, flowLost)
 	}
+	g.dropExpectingLocked()
 	g.flow = connID
 	g.flushLocked()
+}
+
+// flowLost is the Detail of a command its session took with it.
+const flowLost = "flow lost"
+
+// dropExpectingLocked fails the queued commands with an Expect (behind a
+// poll read) when their session ends: on the next one, nobody would be
+// there to be told of a conflict.
+func (g *Gateway) dropExpectingLocked() {
+	var kept, dropped []*rtCommand
+	for _, rt := range g.queued {
+		if rt.cmd.Expect != "" {
+			dropped = append(dropped, rt)
+		} else {
+			kept = append(kept, rt)
+		}
+	}
+	g.queued = kept
+	for _, rt := range dropped {
+		g.failCommandLocked(rt, flowLost)
+	}
 }
 
 // HasFlow reports whether an inverter flow is active.
@@ -224,7 +250,9 @@ func (g *Gateway) HasFlow() bool {
 // where an operator command queues (it starts when the read completes) —
 // a clock value is refused like any other clash instead: it is only
 // worth sending now, so its sender re-aims and retries rather than land
-// it late. A poll (OriginPoll) never queues: no flow → ErrNoFlow, anything in
+// it late. A command with an Expect is not queued without a flow either
+// (ErrNoFlow): its sender must learn of a conflict, to redo its change.
+// A poll (OriginPoll) never queues: no flow → ErrNoFlow, anything in
 // flight → ErrInFlight. It returns the command id.
 func (g *Gateway) Submit(ctx context.Context, c Command) (string, error) {
 	if err := g.admit(ctx, c); err != nil {
@@ -239,8 +267,8 @@ func (g *Gateway) Submit(ctx context.Context, c Command) (string, error) {
 		}
 	}
 	poll := c.Origin == OriginPoll
-	if (poll || c.Kind == KindClock) && g.flow == "" {
-		return "", ErrNoFlow // a poll and a clock value are only worth sending now
+	if (poll || c.Kind == KindClock || c.Expect != "") && g.flow == "" {
+		return "", ErrNoFlow // only worth sending now
 	}
 	if poll && g.rt != nil {
 		return "", fmt.Errorf("%w: %s", ErrInFlight, g.rt.id)
@@ -343,7 +371,8 @@ func (g *Gateway) startLocked(rt *rtCommand) error {
 		return err
 	}
 	rt.status = StatusInFlight
-	rt.lastActivity = g.clock()
+	rt.startedAt = g.clock()
+	rt.lastActivity = rt.startedAt
 	g.rt = rt
 	return nil
 }
@@ -384,7 +413,7 @@ func (g *Gateway) expireLocked() {
 		if now.Sub(rt.enqAt) >= g.ttl {
 			rt.status = StatusExpired
 			close(rt.done)
-			g.stale = append(g.stale, rt)
+			g.addStaleLocked(rt)
 			g.fireLocked(rt)
 		} else {
 			kept = append(kept, rt)
@@ -400,7 +429,7 @@ func (g *Gateway) failCommandLocked(rt *rtCommand, detail string) {
 	if g.rt == rt {
 		g.rt = nil
 	}
-	g.stale = append(g.stale, rt)
+	g.addStaleLocked(rt)
 	g.fireLocked(rt)
 }
 
@@ -539,6 +568,9 @@ func validateScheduleExtras(c Command) error {
 // unknown kind / unknown param / out-of-range are all errors at Submit,
 // never on the wire.
 func validate(c Command) error {
+	if err := validateExpect(c); err != nil {
+		return err
+	}
 	check := func(allowed map[Param]bool, f func(Command) error) error {
 		for k := range c.Params {
 			if !allowed[k] {

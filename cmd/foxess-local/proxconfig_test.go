@@ -130,6 +130,7 @@ func TestCaMaterialBootstrapsT2Anchor(t *testing.T) {
 	ca, err := caMaterial(cfg)
 	require.NoError(t, err)
 	require.Len(t, ca, 1)
+	require.FileExists(t, ca[0].KeyPEM)
 	require.FileExists(t, manifest)
 
 	m, err := certgen.LoadManifest(manifest)

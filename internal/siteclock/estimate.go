@@ -23,8 +23,9 @@ import (
 // when the request went out and its answer came back (gateway
 // Result.SentAt / AnsweredAt).
 type Sample struct {
-	RTC            [6]int
-	Sent, Answered time.Time
+	RTC      [6]int    `json:"rtc"`
+	Sent     time.Time `json:"sent"`
+	Answered time.Time `json:"answered"`
 }
 
 // ClockEstimate is the inverter clock's offset from the site's time at
@@ -200,11 +201,17 @@ func NextRead(e ClockEstimate, ok bool, base time.Time, frac float64) time.Time 
 const trackerCap = 600
 
 // Tracker keeps the clock readings since the last clock write. Safe for
-// concurrent use.
+// concurrent use. kept holds readings restored across a restart: they
+// are used only once a fresh reading agrees with them.
 type Tracker struct {
-	mu sync.Mutex
-	ss []Sample
+	mu   sync.Mutex
+	ss   []Sample
+	kept []Sample
 }
+
+// restoreAge bounds how old the newest restored reading may be:
+// older readings say nothing about the clock now.
+const restoreAge = time.Hour
 
 // Add keeps one reading (the oldest goes past trackerCap).
 func (t *Tracker) Add(s Sample) {
@@ -222,6 +229,51 @@ func (t *Tracker) Written(at time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.ss = slices.DeleteFunc(t.ss, func(s Sample) bool { return s.Sent.Before(at) })
+	t.kept = nil
+}
+
+// Restore keeps readings from before a restart, unconfirmed: they
+// join the live ones only when a fresh reading agrees with them (a
+// clock set while the app was down makes them stale). Nothing older
+// than restoreAge is restored.
+func (t *Tracker) Restore(ss []Sample, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(ss) == 0 {
+		return
+	}
+	newest := ss[len(ss)-1]
+	if newest.Sent.After(now) || now.Sub(newest.Sent) > restoreAge {
+		return
+	}
+	cut := newest.Sent.Add(-window)
+	t.kept = slices.DeleteFunc(append([]Sample(nil), ss...), func(s Sample) bool { return s.Sent.Before(cut) })
+}
+
+// Keep is every reading worth keeping across a restart: the restored
+// ones first, then the live ones.
+func (t *Tracker) Keep() []Sample {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]Sample, 0, len(t.kept)+len(t.ss))
+	out = append(out, t.kept...)
+	return append(out, t.ss...)
+}
+
+// agreesWithKept reports whether a fresh reading offset interval
+// overlaps the restored readings estimate widened by the drift the
+// clock could gain over the gap (either way).
+func agreesWithKept(loc *time.Location, kept []Sample, fresh bound) bool {
+	est, ok := EstimateOffset(loc, kept)
+	if !ok {
+		return false
+	}
+	gap := fresh.t.Sub(est.At)
+	if gap < 0 {
+		return false
+	}
+	slack := driftOver(maxDriftPerDay, gap)
+	return fresh.lo <= est.Hi+slack && fresh.hi >= est.Lo-slack
 }
 
 // Samples is a copy of the readings kept, oldest first.
@@ -231,7 +283,23 @@ func (t *Tracker) Samples() []Sample {
 	return slices.Clone(t.ss)
 }
 
-// Estimate is EstimateOffset over the readings kept.
+// Estimate is EstimateOffset over the readings kept. Restored
+// readings join the live ones once a fresh reading agrees with
+// them; a fresh reading that disagrees drops them.
 func (t *Tracker) Estimate(loc *time.Location) (ClockEstimate, bool) {
-	return EstimateOffset(loc, t.Samples())
+	t.mu.Lock()
+	if len(t.kept) > 0 {
+		if bs := bounds(loc, t.ss); len(bs) > 0 {
+			if agreesWithKept(loc, t.kept, bs[len(bs)-1]) {
+				t.ss = append(append([]Sample(nil), t.kept...), t.ss...)
+			}
+			t.kept = nil
+		} else {
+			t.mu.Unlock()
+			return ClockEstimate{}, false
+		}
+	}
+	ss := slices.Clone(t.ss)
+	t.mu.Unlock()
+	return EstimateOffset(loc, ss)
 }

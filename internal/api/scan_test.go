@@ -29,15 +29,14 @@ func TestDeviceScan(t *testing.T) {
 	if rr := h.do(t, httpPost, pathDeviceScan, RoleInstaller, nil); rr.Code != http.StatusConflict {
 		t.Fatalf("second start: %d", rr.Code)
 	}
-	var st scan.Status
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		decode(t, h.do(t, httpGet, pathDeviceScan, RoleInstaller, nil), &st)
-		if st.State == scan.StateDone || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
+	// Wait on the scanner's completion signal, then read the status once.
+	select {
+	case <-sc.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("scan did not finish")
 	}
+	var st scan.Status
+	decode(t, h.do(t, httpGet, pathDeviceScan, RoleInstaller, nil), &st)
 	if st.State != scan.StateDone || st.Total != 2 || st.OK != 2 {
 		t.Fatalf("scan: %+v", st)
 	}

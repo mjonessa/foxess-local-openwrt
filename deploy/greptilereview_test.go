@@ -117,6 +117,25 @@ func TestGreptileGateBlocksOnFindings(t *testing.T) {
 	}
 }
 
+// TestGreptileGateWarnsOnNoVerdict: a COMPLETED review whose body says
+// it reached no verdict (it declined to review part of the change) is
+// an operational failure, not a clean pass with zero findings.
+func TestGreptileGateWarnsOnNoVerdict(t *testing.T) {
+	requireJQ(t)
+	body := `{"id":"rev-nv","status":"COMPLETED","result":{"confidenceScore":5,"body":"<h2>Confidence Score: 5/5</h2> This review does not establish whether the PR is safe to merge. No review verdict was reached.","findings":[]}}`
+	fx := newGateFixture(t, body, 0)
+	out, err := fx.run(t, "", "v0.7.4")
+	if err != nil {
+		t.Errorf("a no-verdict review must not block the release: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "warning") || !strings.Contains(out, "no verdict") {
+		t.Errorf("expected a warning that no verdict was reached:\n%s", out)
+	}
+	if strings.Contains(out, "no findings") {
+		t.Errorf("a no-verdict review must not be reported as clean:\n%s", out)
+	}
+}
+
 func TestGreptileGateWarnsOnCliFailure(t *testing.T) {
 	requireJQ(t)
 	fx := newGateFixture(t, "", 2)

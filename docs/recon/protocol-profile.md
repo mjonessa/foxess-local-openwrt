@@ -846,8 +846,8 @@ observation only.
       Validates the decode before and while the local backend replaces the
       cloud feed. We query HA only — no websocket code on our side.
 - [x] Real cloud chain dump (11-10): single self-signed 972 B leaf, no chain — full DER in any raw-relay s2c.bin record @72; fingerprint matches the prior pin (§2).
-- [ ] NTP usage (inverter → UDP/123?): egress gate allows it low-risk;
-      confirm on the gate's drop log.
+- [ ] NTP usage (inverter → UDP/123?): never observed. The gate drops it
+      since 2026-12-29 (`ALLOW_NTP=1` opts in): the drop log shows any.
 - [x] Failover endpoint IP set (11-10): the cloud leaf's SAN **is** the
       set — 11 Aliyun IPs + `*.maitian-yun.com` + `*.foxesscloud.com`
       (full list §2.1). The gate must cover all 11 IPs on 14431; which

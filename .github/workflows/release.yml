@@ -27,6 +27,8 @@ jobs:
           section="${GITHUB_REF_NAME}"
           case "${GITHUB_REF_NAME}" in *-*) section=Unreleased ;; esac
           go run ./tools/changelog notes -version "$section" >changes.md
+      # minisign: the installer signature check runs against real signatures
+      - run: sudo apt-get install -y minisign
       - run: go test ./...
       - run: make release VERSION="${GITHUB_REF_NAME}" REPO="${GITHUB_REPOSITORY}"
       - name: draft release (unsigned)
@@ -41,7 +43,7 @@ jobs:
 
           With minisign (INSTALL.md, step 2) and this release's signing key:
 
-              minisign -Vm SHA256SUMS -P ${key}
+              minisign -Vm SHA256SUMS -x SHA256SUMS.minisig -P ${key}
               sha256sum -c --ignore-missing SHA256SUMS
 
           <!-- owner: rebuild and compare (make release), sign (make sign), upload SHA256SUMS.minisig, edit the notes, publish -->

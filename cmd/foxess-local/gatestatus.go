@@ -34,20 +34,42 @@ const (
 const gateEnvPath = "/etc/foxess-local/gate.env"
 
 // noInverter reports an install without an inverter address (installer
-// --no-inverter, D-031): gate.env exists and its last INVERTER_IP is
+// --no-inverter, D-038): gate.env exists and its last INVERTER_IP is
 // empty. A missing or unreadable file (a container, --app-only) is not.
 func noInverter(path string) bool {
+	ip, found := gateEnvValue(path, "INVERTER_IP")
+	return found && ip == ""
+}
+
+// gateEnvValue is the last value of key in gate.env; found is false when
+// the file or the key is missing.
+func gateEnvValue(path, key string) (value string, found bool) {
 	b, err := os.ReadFile(path) //nolint:gosec // G304: a fixed path (tests pass a temp file)
 	if err != nil {
-		return false
+		return "", false
 	}
-	found, ip := false, ""
 	for line := range strings.Lines(string(b)) {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "INVERTER_IP="); ok {
-			found, ip = true, v
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), key+"="); ok {
+			value, found = v, true
 		}
 	}
-	return found && ip == ""
+	return value, found
+}
+
+// warnWithoutMAC turns a passing gate line into a warning when gate.env
+// has an inverter address but no MAC: the gate then works, but only for
+// that address, and does not filter IPv6 at all.
+func warnWithoutMAC(c api.Check, envPath string) api.Check {
+	ip, _ := gateEnvValue(envPath, "INVERTER_IP")
+	mac, _ := gateEnvValue(envPath, "INVERTER_MAC")
+	if c.Status != api.CheckOK || ip == "" || mac != "" {
+		return c
+	}
+	c.Status = api.CheckWarn
+	c.Detail += ", but the gate knows the inverter by its address only: if that changes, or over IPv6, its traffic is not blocked"
+	c.Fix = "Re-run the installer while the inverter is connected (it finds the MAC address), or give it one: " +
+		platform.Get().InstallWithMAC + "."
+	return c
 }
 
 // gateIdleCheck is the gate's readiness line while there is no inverter

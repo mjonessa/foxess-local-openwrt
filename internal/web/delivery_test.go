@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 	"testing"
@@ -107,18 +108,34 @@ func TestModulePreload(t *testing.T) {
 	r := doGET(t, "/")
 	body, _ := io.ReadAll(r.Body)
 	_ = r.Body.Close()
-	app, err := os.ReadFile("static/js/app.js")
-	if err != nil {
-		t.Fatal(err)
+	seen := map[string]bool{}
+	queue := []string{"static/js/app.js"}
+	importRE := regexp.MustCompile(`(?m)^import .* from "\./([a-z0-9-]+\.js)";`)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		b, err := os.ReadFile(cur) //nolint:gosec // G304: the package's own static files
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range importRE.FindAllStringSubmatch(string(b), -1) {
+			queue = append(queue, path.Join(path.Dir(cur), m[1]))
+		}
 	}
-	imports := regexp.MustCompile(`(?m)^import .* from "\./([a-z0-9]+\.js)";`).FindAllStringSubmatch(string(app), -1)
-	if len(imports) < 3 {
-		t.Fatalf("app.js imports: found %d, want i18n.js, charts.js, socview.js at least", len(imports))
+	if len(seen) < 10 {
+		t.Fatalf("module graph: found %d modules, want the split UI", len(seen))
 	}
-	for _, im := range imports {
-		m := "static/" + tagPrefix + uiTag() + "/js/" + im[1]
-		if !strings.Contains(string(body), `<link rel="modulepreload" href="`+m+`">`) {
-			t.Errorf("index.html does not preload %s", m)
+	for mod := range seen {
+		if mod == "static/js/app.js" {
+			continue
+		}
+		tagged := "static/" + tagPrefix + uiTag() + "/" + strings.TrimPrefix(mod, "static/")
+		if !strings.Contains(string(body), `<link rel="modulepreload" href="`+tagged+`">`) {
+			t.Errorf("index.html does not preload %s", tagged)
 		}
 	}
 }

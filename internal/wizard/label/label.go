@@ -1,4 +1,4 @@
-// Package label makes an OpenStick appliance's label (design D-031):
+// Package label makes an OpenStick appliance's label (design D-038):
 // the hotspot's name and password, a Wi-Fi QR code that joins it, and
 // the wizard's .local address. Scanning the code is the whole first
 // step of setting the stick up.

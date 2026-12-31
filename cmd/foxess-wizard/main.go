@@ -1,4 +1,4 @@
-// Command foxess-wizard is the OpenStick setup wizard (design D-031):
+// Command foxess-wizard is the OpenStick setup wizard (design D-038):
 // a root-owned appliance tool that gets a stick onto the home Wi-Fi,
 // points the inverter at it, and explains what is wrong when something
 // is. It is outside C-006's scope (the constraint's scope note): it
